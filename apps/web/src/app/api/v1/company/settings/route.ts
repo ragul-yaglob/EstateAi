@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/server/db/prisma";
+import { prisma, runInTenantTransaction } from "@/server/db/prisma";
 import { requireAuth } from "@/server/security/session";
 import { assertSameTenant, requirePermission } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
@@ -14,9 +14,14 @@ const updateCompanySettingsSchema = z.object({
 
 export async function GET(request: NextRequest) {
   const meta = getRequestMeta(request);
+  let ctxCompanyId: string | null = null;
+  let ctxUserId: string | null = null;
   try {
     const ctx = await requireAuth(request);
-    const companyId = assertSameTenant(ctx, ctx.companyId);
+    ctxCompanyId = ctx.companyId;
+    ctxUserId = ctx.userId;
+    const targetCompanyId = request.nextUrl.searchParams.get("companyId") ?? undefined;
+    const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
 
     const company = await prisma.company.findUnique({
       where: { id: companyId },
@@ -39,20 +44,30 @@ export async function GET(request: NextRequest) {
 
     return apiSuccess({ company }, { requestId: meta.requestId });
   } catch (error) {
-    return handleApiError(error, meta.requestId);
+    return handleApiError(error, meta.requestId, {
+      companyId: ctxCompanyId,
+      actorUserId: ctxUserId,
+      ipAddress: meta.ipAddress,
+      path: request.nextUrl.pathname,
+    });
   }
 }
 
 export async function PATCH(request: NextRequest) {
   const meta = getRequestMeta(request);
+  let ctxCompanyId: string | null = null;
+  let ctxUserId: string | null = null;
   try {
     const ctx = await requireAuth(request);
+    ctxCompanyId = ctx.companyId;
+    ctxUserId = ctx.userId;
     requirePermission(ctx, "company:settings:write");
-    const companyId = assertSameTenant(ctx, ctx.companyId);
+    const targetCompanyId = request.nextUrl.searchParams.get("companyId") ?? undefined;
+    const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
     const body = await request.json();
     const input = updateCompanySettingsSchema.parse(body);
 
-    const company = await prisma.$transaction(async (tx) => {
+    const company = await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
       const updated = await tx.company.update({
         where: { id: companyId },
         data: {
@@ -90,6 +105,11 @@ export async function PATCH(request: NextRequest) {
 
     return apiSuccess({ company }, { requestId: meta.requestId });
   } catch (error) {
-    return handleApiError(error, meta.requestId);
+    return handleApiError(error, meta.requestId, {
+      companyId: ctxCompanyId,
+      actorUserId: ctxUserId,
+      ipAddress: meta.ipAddress,
+      path: request.nextUrl.pathname,
+    });
   }
 }

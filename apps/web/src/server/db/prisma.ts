@@ -14,6 +14,15 @@ if (process.env.NODE_ENV !== "production") {
   globalForPrisma.prisma = prisma;
 }
 
+export async function applyTenantContext(
+  tx: Prisma.TransactionClient,
+  companyId: string | null,
+  isSuperAdmin: boolean
+): Promise<void> {
+  await tx.$executeRaw`SELECT set_config('app.is_super_admin', ${isSuperAdmin ? "true" : "false"}, true)`;
+  await tx.$executeRaw`SELECT set_config('app.current_company_id', ${companyId ?? ""}, true)`;
+}
+
 /**
  * Executes queries inside a transaction with PostgreSQL RLS session variables bound
  * so defense-in-depth row-level tenant policies cannot be bypassed.
@@ -26,8 +35,7 @@ export async function runInTenantTransaction<T>(
 ): Promise<T> {
   const db = client ?? prisma;
   return db.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT set_config('app.is_super_admin', ${isSuperAdmin ? "true" : "false"}, true)`;
-    await tx.$executeRaw`SELECT set_config('app.current_company_id', ${companyId ?? ""}, true)`;
+    await applyTenantContext(tx, companyId, isSuperAdmin);
     return fn(tx);
   });
 }

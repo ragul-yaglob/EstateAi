@@ -64,7 +64,7 @@ export function SystemHealthPanel() {
           loading={loading}
           onClick={loadHealth}
         >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+          {!loading && <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
           Refresh
         </Button>
       </PanelHeader>

@@ -17,9 +17,9 @@ class Settings(BaseSettings):
     internal_service_secret: str = Field(
         default="dev_only_replace_with_64_char_random_hex_secret_for_hmac_002"
     )
-    redis_url: str = Field(default="redis://localhost:6379/0")
-    celery_broker_url: str = Field(default="redis://localhost:6379/1")
-    celery_result_backend: str = Field(default="redis://localhost:6379/2")
+    redis_url: str = Field(default="redis://localhost:6380/0")
+    celery_broker_url: str = Field(default="redis://localhost:6380/1")
+    celery_result_backend: str = Field(default="redis://localhost:6380/2")
 
     ollama_base_url: str = Field(default="http://localhost:11434")
     ollama_default_model: str = Field(default="llama3.1:8b")

@@ -59,8 +59,35 @@ export function apiError(
   );
 }
 
-export function handleApiError(error: unknown, requestId?: string): NextResponse {
+export interface ApiErrorAuditContext {
+  companyId?: string | null;
+  actorUserId?: string | null;
+  ipAddress?: string | null;
+  path?: string;
+}
+
+export async function handleApiError(
+  error: unknown,
+  requestId?: string,
+  auditContext?: ApiErrorAuditContext
+): Promise<NextResponse> {
   if (error instanceof AuthorizationError) {
+    if (error.statusCode === 403 && auditContext?.actorUserId) {
+      try {
+        const { writeAuditLog } = await import("@/server/services/audit.service");
+        await writeAuditLog({
+          companyId: auditContext.companyId ?? null,
+          actorUserId: auditContext.actorUserId,
+          action: "security.access_denied",
+          resourceType: "endpoint",
+          resourceId: auditContext.path ?? null,
+          metadata: { code: error.code, message: error.message },
+          ipAddress: auditContext.ipAddress ?? null,
+        });
+      } catch {
+        // Never mask the primary 403 response if audit persistence fails
+      }
+    }
     return apiError({
       code: error.code,
       message: error.message,

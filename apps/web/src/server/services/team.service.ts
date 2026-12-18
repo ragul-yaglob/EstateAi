@@ -29,10 +29,11 @@ export async function listTeamMembers(ctx: AuthContext, targetCompanyId?: string
 export async function createTeamMember(
   ctx: AuthContext,
   input: CreateTeamMemberInput,
-  ipAddress?: string | null
+  ipAddress?: string | null,
+  targetCompanyId?: string
 ) {
   requirePermission(ctx, "team:users:manage");
-  const companyId = assertSameTenant(ctx, ctx.companyId);
+  const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
 
   const existing = await prisma.user.findUnique({
     where: { email: input.email },
@@ -44,7 +45,7 @@ export async function createTeamMember(
 
   const passwordHash = await hashPassword(input.password);
 
-  return prisma.$transaction(async (tx) => {
+  return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
     const member = await tx.user.create({
       data: {
         companyId,
@@ -85,16 +86,17 @@ export async function updateTeamMember(
   ctx: AuthContext,
   memberId: string,
   input: UpdateTeamMemberInput,
-  ipAddress?: string | null
+  ipAddress?: string | null,
+  targetCompanyId?: string
 ) {
   requirePermission(ctx, "team:users:manage");
-  const companyId = assertSameTenant(ctx, ctx.companyId);
+  const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
 
   if (memberId === ctx.userId && input.status === "SUSPENDED") {
     throw new ServiceError("CANNOT_SUSPEND_SELF", "You cannot suspend your own account.", 400);
   }
 
-  return prisma.$transaction(async (tx) => {
+  return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
     const target = await tx.user.findFirst({
       where: { id: memberId, companyId },
       select: { id: true, role: true, status: true, email: true },

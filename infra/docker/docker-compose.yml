@@ -1,3 +1,5 @@
+name: estateai
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -10,8 +12,10 @@ services:
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - estateai_pgdata:/var/lib/postgresql/data
+      - estateai-postgres-data:/var/lib/postgresql/data
       - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    networks:
+      - estateai-network
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-estateai} -d ${POSTGRES_DB:-estateai}"]
       interval: 5s
@@ -24,9 +28,11 @@ services:
     restart: unless-stopped
     command: redis-server --appendonly yes
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "${REDIS_PORT:-6380}:6379"
     volumes:
-      - estateai_redisdata:/data
+      - estateai-redis-data:/data
+    networks:
+      - estateai-network
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -41,9 +47,19 @@ services:
     ports:
       - "11434:11434"
     volumes:
-      - estateai_ollama:/root/.ollama
+      - estateai-ollama-data:/root/.ollama
+    networks:
+      - estateai-network
+
+networks:
+  estateai-network:
+    name: estateai-network
+    driver: bridge
 
 volumes:
-  estateai_pgdata:
-  estateai_redisdata:
-  estateai_ollama:
+  estateai-postgres-data:
+    name: estateai-postgres-data
+  estateai-redis-data:
+    name: estateai-redis-data
+  estateai-ollama-data:
+    name: estateai-ollama-data

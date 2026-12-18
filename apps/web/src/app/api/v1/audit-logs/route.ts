@@ -5,8 +5,12 @@ import { apiSuccess, getRequestMeta, handleApiError } from "@/server/http/api-re
 
 export async function GET(request: NextRequest) {
   const meta = getRequestMeta(request);
+  let ctxCompanyId: string | null = null;
+  let ctxUserId: string | null = null;
   try {
     const ctx = await requireAuth(request);
+    ctxCompanyId = ctx.companyId;
+    ctxUserId = ctx.userId;
     const page = Number(request.nextUrl.searchParams.get("page") ?? "1");
     const pageSize = Number(request.nextUrl.searchParams.get("pageSize") ?? "25");
     const action = request.nextUrl.searchParams.get("action") ?? undefined;
@@ -21,6 +25,11 @@ export async function GET(request: NextRequest) {
       }
     );
   } catch (error) {
-    return handleApiError(error, meta.requestId);
+    return handleApiError(error, meta.requestId, {
+      companyId: ctxCompanyId,
+      actorUserId: ctxUserId,
+      ipAddress: meta.ipAddress,
+      path: request.nextUrl.pathname,
+    });
   }
 }

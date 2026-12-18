@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { prisma, runInTenantTransaction } from "@/server/db/prisma";
+import { applyTenantContext, runInTenantTransaction } from "@/server/db/prisma";
 import { AuthContext, assertSameTenant, requirePermission } from "@/server/security/rbac";
 
 export interface AuditEntryInput {
@@ -14,18 +14,26 @@ export interface AuditEntryInput {
 
 export async function writeAuditLog(
   entry: AuditEntryInput,
-  tx: Prisma.TransactionClient | typeof prisma = prisma
+  tx?: Prisma.TransactionClient
 ): Promise<void> {
-  await tx.auditLog.create({
-    data: {
-      companyId: entry.companyId,
-      actorUserId: entry.actorUserId,
-      action: entry.action,
-      resourceType: entry.resourceType,
-      resourceId: entry.resourceId ?? null,
-      metadataJson: (entry.metadata ?? {}) as Prisma.InputJsonValue,
-      ipAddress: entry.ipAddress ?? null,
-    },
+  const createData = {
+    companyId: entry.companyId,
+    actorUserId: entry.actorUserId,
+    action: entry.action,
+    resourceType: entry.resourceType,
+    resourceId: entry.resourceId ?? null,
+    metadataJson: (entry.metadata ?? {}) as Prisma.InputJsonValue,
+    ipAddress: entry.ipAddress ?? null,
+  };
+
+  if (tx) {
+    await applyTenantContext(tx, entry.companyId, entry.companyId === null);
+    await tx.auditLog.create({ data: createData });
+    return;
+  }
+
+  await runInTenantTransaction(entry.companyId, entry.companyId === null, async (scopedTx) => {
+    await scopedTx.auditLog.create({ data: createData });
   });
 }
 

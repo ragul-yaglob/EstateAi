@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
+import { getServerEnv } from "@/lib/env";
 import { prisma } from "@/server/db/prisma";
 import { generateSessionToken, hashSessionToken } from "@/server/security/crypto";
 import { AuthContext, AuthorizationError } from "@/server/security/rbac";
@@ -35,6 +36,10 @@ export async function createUserSession(
   return { rawToken, expiresAt: session.expiresAt, sessionId: session.id };
 }
 
+function isSecureCookieContext(): boolean {
+  return getServerEnv().NEXT_PUBLIC_APP_URL.startsWith("https://");
+}
+
 export function attachSessionCookie(
   response: NextResponse,
   rawToken: string,
@@ -43,7 +48,7 @@ export function attachSessionCookie(
   response.cookies.set(SESSION_COOKIE_NAME, rawToken, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureCookieContext(),
     path: "/",
     expires: expiresAt,
   });
@@ -53,7 +58,7 @@ export function clearSessionCookie(response: NextResponse): void {
   response.cookies.set(SESSION_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureCookieContext(),
     path: "/",
     maxAge: 0,
   });
