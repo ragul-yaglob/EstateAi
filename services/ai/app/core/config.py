@@ -1,0 +1,33 @@
+from functools import lru_cache
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=("../../.env", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    ai_environment: str = Field(default="development")
+    ai_service_host: str = Field(default="0.0.0.0")
+    ai_service_port: int = Field(default=8000)
+
+    internal_service_secret: str = Field(
+        default="dev_only_replace_with_64_char_random_hex_secret_for_hmac_002"
+    )
+    redis_url: str = Field(default="redis://localhost:6379/0")
+    celery_broker_url: str = Field(default="redis://localhost:6379/1")
+    celery_result_backend: str = Field(default="redis://localhost:6379/2")
+
+    ollama_base_url: str = Field(default="http://localhost:11434")
+    ollama_default_model: str = Field(default="llama3.1:8b")
+    embedding_model_name: str = Field(
+        default="sentence-transformers/all-MiniLM-L6-v2"
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

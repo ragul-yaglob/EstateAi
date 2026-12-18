@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: estateai-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-estateai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-estateai_dev_password_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-estateai}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - estateai_pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-estateai} -d ${POSTGRES_DB:-estateai}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: estateai-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - estateai_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: estateai-ollama
+    profiles: ["ai"]
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - estateai_ollama:/root/.ollama
+
+volumes:
+  estateai_pgdata:
+  estateai_redisdata:
+  estateai_ollama:
