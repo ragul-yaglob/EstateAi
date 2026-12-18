@@ -43,6 +43,8 @@ export interface DashboardPayload {
       messagesFailed: number;
       customerReplies: number;
       activeConversations: number;
+      aiHandledConversations: number;
+      humanHandovers: number;
     };
     email: {
       integrationStatus: string;
@@ -173,6 +175,7 @@ export async function getDashboardMetrics(
       topPropertiesRows,
       recentActivityRows,
       recentActivityCountRows,
+      waConvAggRows,
     ] = await Promise.all([
       // 1. Lead Executive & Qualification Counts in Range
       tx.$queryRaw<
@@ -516,10 +519,37 @@ export async function getDashboardMetrics(
       // 17. Total Recent Activity Count
       tx.$queryRaw<Array<{ total: number }>>`
         SELECT (
-          (SELECT COUNT(*)::int FROM leads l WHERE l.company_id = ${companyId}::uuid AND l.created_at >= ${range.start} AND l.created_at <= ${range.end} ${assigneeFilterSql}) +
+          (SELECT COUNT(*)::int FROM leads l WHERE l.company_id = ${companyId}::uuid AND l.archived_at IS NULL AND l.created_at >= ${range.start} AND l.created_at <= ${range.end} ${assigneeFilterSql}) +
           (SELECT COUNT(*)::int FROM communication_logs c WHERE c.company_id = ${companyId}::uuid AND c.direction = 'INBOUND' AND c.created_at >= ${range.start} AND c.created_at <= ${range.end}) +
           (SELECT COUNT(*)::int FROM automation_events ae WHERE ae.company_id = ${companyId}::uuid AND ae.created_at >= ${range.start} AND ae.created_at <= ${range.end})
         )::int AS total
+      `,
+
+      // 18. WhatsApp Conversation AI & Human Handover Counts
+      tx.$queryRaw<
+        Array<{
+          active_conversations: number;
+          ai_handled_conversations: number;
+          human_handovers: number;
+        }>
+      >`
+        SELECT
+          COUNT(*) FILTER (WHERE conv.status IN ('OPEN', 'AI_HANDLING', 'HUMAN_HANDOVER'))::int AS active_conversations,
+          COUNT(*) FILTER (
+            WHERE conv.status = 'AI_HANDLING'
+              OR conv.ai_enabled = true
+              OR EXISTS (
+                SELECT 1 FROM communication_logs cl
+                WHERE cl.conversation_id = conv.id AND cl.is_ai_generated = true
+              )
+          )::int AS ai_handled_conversations,
+          COUNT(*) FILTER (WHERE conv.status = 'HUMAN_HANDOVER')::int AS human_handovers
+        FROM conversations conv
+        WHERE conv.company_id = ${companyId}::uuid
+          AND conv.channel = 'WHATSAPP'
+          AND COALESCE(conv.last_message_at, conv.created_at) >= ${range.start}
+          AND COALESCE(conv.last_message_at, conv.created_at) <= ${range.end}
+          ${scopedUserId ? Prisma.sql`AND conv.assigned_to_user_id = ${scopedUserId}::uuid` : Prisma.empty}
       `,
     ]);
 
@@ -549,6 +579,11 @@ export async function getDashboardMetrics(
 
     const waInteg = integrationMap.get("WHATSAPP");
     const waComm = commMap.get("WHATSAPP");
+    const waConvAgg = waConvAggRows[0] ?? {
+      active_conversations: 0,
+      ai_handled_conversations: 0,
+      human_handovers: 0,
+    };
 
     const emailInteg = integrationMap.get("EMAIL");
     const emailComm = commMap.get("EMAIL");
@@ -613,7 +648,12 @@ export async function getDashboardMetrics(
           messagesDelivered: waComm?.delivered_count ?? 0,
           messagesFailed: waComm?.failed_count ?? 0,
           customerReplies: waComm?.reply_count ?? 0,
-          activeConversations: waComm?.active_conversations ?? 0,
+          activeConversations: Math.max(
+            waComm?.active_conversations ?? 0,
+            waConvAgg.active_conversations
+          ),
+          aiHandledConversations: waConvAgg.ai_handled_conversations,
+          humanHandovers: waConvAgg.human_handovers,
         },
         email: {
           integrationStatus: emailInteg?.status ?? "NOT_CONFIGURED",

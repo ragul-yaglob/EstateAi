@@ -449,6 +449,18 @@ export function DashboardView({
                       {data.automations.whatsapp.activeConversations}
                     </dd>
                   </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-slate-600">AI-Handled Conversations</dt>
+                    <dd className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {data.automations.whatsapp.aiHandledConversations}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-slate-600">Human Handovers</dt>
+                    <dd className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {data.automations.whatsapp.humanHandovers}
+                    </dd>
+                  </div>
                 </dl>
               </PanelContent>
             </Panel>

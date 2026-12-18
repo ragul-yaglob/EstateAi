@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from app.api.v1.health import router as health_router
+from app.api.v1.whatsapp_agent import router as whatsapp_agent_router
 from app.core.config import get_settings
 
 
@@ -13,6 +14,7 @@ def create_app() -> FastAPI:
         redoc_url=None,
     )
     app.include_router(health_router)
+    app.include_router(whatsapp_agent_router)
     return app
 
 

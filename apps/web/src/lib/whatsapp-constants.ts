@@ -1,0 +1,32 @@
+export const CONVERSATION_STATUS_VALUES = [
+  "OPEN",
+  "AI_HANDLING",
+  "HUMAN_HANDOVER",
+  "RESOLVED",
+  "OPTED_OUT",
+] as const;
+
+export const TEMPLATE_CATEGORY_VALUES = [
+  "UTILITY",
+  "MARKETING",
+  "AUTHENTICATION",
+] as const;
+
+export const TEMPLATE_PURPOSE_VALUES = [
+  "WELCOME",
+  "NEW_LEAD_ACK",
+  "QUALIFICATION",
+  "FOLLOW_UP_REMINDER",
+  "SITE_VISIT_CONFIRM",
+  "HUMAN_HANDOVER",
+  "CUSTOM",
+] as const;
+
+export const TEMPLATE_STATUS_VALUES = [
+  "DRAFT",
+  "PENDING_APPROVAL",
+  "APPROVED",
+  "REJECTED",
+] as const;
+
+export const WHATSAPP_MODE_VALUES = ["SIMULATED", "CLOUD_API"] as const;

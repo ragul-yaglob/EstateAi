@@ -120,6 +120,10 @@ enum LeadActivityType {
   FOLLOW_UP_CREATED
   FOLLOW_UP_COMPLETED
   PROPERTY_INTEREST_LINKED
+  WHATSAPP_OPT_OUT
+  WHATSAPP_OPT_IN
+  AI_QUALIFIED
+  HUMAN_HANDOVER
 }
 
 enum CommunicationChannel {
@@ -140,6 +144,44 @@ enum DeliveryStatus {
   OPENED
   CLICKED
   REPLIED
+  FAILED
+}
+
+enum ConversationStatus {
+  OPEN
+  AI_HANDLING
+  HUMAN_HANDOVER
+  RESOLVED
+  OPTED_OUT
+}
+
+enum TemplateCategory {
+  UTILITY
+  MARKETING
+  AUTHENTICATION
+}
+
+enum TemplatePurpose {
+  WELCOME
+  NEW_LEAD_ACK
+  QUALIFICATION
+  FOLLOW_UP_REMINDER
+  SITE_VISIT_CONFIRM
+  HUMAN_HANDOVER
+  CUSTOM
+}
+
+enum TemplateStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+}
+
+enum WebhookEventStatus {
+  RECEIVED
+  PROCESSED
+  DUPLICATE_IGNORED
   FAILED
 }
 
@@ -185,6 +227,9 @@ model Company {
   followUps             FollowUp[]
   leadActivities        LeadActivity[]
   leadPropertyInterests LeadPropertyInterest[]
+  conversations         Conversation[]
+  whatsappTemplates     WhatsAppTemplate[]
+  webhookEvents         WebhookEvent[]
   communicationLogs     CommunicationLog[]
   voiceCallLogs         VoiceCallLog[]
   integrations          Integration[]
@@ -204,12 +249,13 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company           Company?       @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  sessions          Session[]
-  auditLogs         AuditLog[]
-  assignedLeads     Lead[]         @relation("AssignedLeads")
-  assignedFollowUps FollowUp[]     @relation("AssignedFollowUps")
-  leadActivities    LeadActivity[] @relation("LeadActivityActor")
+  company               Company?       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  sessions              Session[]
+  auditLogs             AuditLog[]
+  assignedLeads         Lead[]         @relation("AssignedLeads")
+  assignedFollowUps     FollowUp[]     @relation("AssignedFollowUps")
+  leadActivities        LeadActivity[] @relation("LeadActivityActor")
+  assignedConversations Conversation[] @relation("AssignedConversations")
 
   @@index([companyId, role, status], map: "idx_users_company_role_status")
   @@map("users")
@@ -293,6 +339,7 @@ model Customer {
   leads          Lead[]
   followUps      FollowUp[]
   leadActivities LeadActivity[]
+  conversations  Conversation[]
 
   @@index([companyId, createdAt(sort: Desc)], map: "idx_customers_company_created")
   @@index([companyId, email], map: "idx_customers_company_email")
@@ -339,6 +386,9 @@ model Lead {
   preferredLocation     String?       @map("preferred_location") @db.VarChar(160)
   preferredPropertyType PropertyType? @map("preferred_property_type")
   preferredBhk          Int?          @map("preferred_bhk")
+  purchaseTimeline      String?       @map("purchase_timeline") @db.VarChar(80)
+  whatsappOptIn         Boolean       @default(true) @map("whatsapp_opt_in")
+  whatsappOptedOutAt    DateTime?     @map("whatsapp_opted_out_at") @db.Timestamptz(6)
   nextAction            String?       @map("next_action") @db.VarChar(240)
   nextFollowUpAt        DateTime?     @map("next_follow_up_at") @db.Timestamptz(6)
   notes                 String?
@@ -356,6 +406,7 @@ model Lead {
   followUps          FollowUp[]
   activities         LeadActivity[]
   propertyInterests  LeadPropertyInterest[]
+  conversations      Conversation[]
   communicationLogs  CommunicationLog[]
   voiceCallLogs      VoiceCallLog[]
 
@@ -365,6 +416,7 @@ model Lead {
   @@index([companyId, assignedToUserId, status], map: "idx_leads_company_assignee")
   @@index([companyId, archivedAt, createdAt(sort: Desc)], map: "idx_leads_company_archived")
   @@index([companyId, priority, status], map: "idx_leads_company_priority")
+  @@index([companyId, phone], map: "idx_leads_company_phone")
   @@map("leads")
 }
 
@@ -434,23 +486,107 @@ model LeadPropertyInterest {
   @@map("lead_property_interests")
 }
 
-model CommunicationLog {
-  id        String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId String               @map("company_id") @db.Uuid
-  leadId    String?              @map("lead_id") @db.Uuid
-  channel   CommunicationChannel
-  direction MessageDirection
-  status    DeliveryStatus
-  openedAt  DateTime?            @map("opened_at") @db.Timestamptz(6)
-  clickedAt DateTime?            @map("clicked_at") @db.Timestamptz(6)
-  repliedAt DateTime?            @map("replied_at") @db.Timestamptz(6)
-  createdAt DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+model Conversation {
+  id                    String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId             String               @map("company_id") @db.Uuid
+  leadId                String?              @map("lead_id") @db.Uuid
+  customerId            String?              @map("customer_id") @db.Uuid
+  assignedToUserId      String?              @map("assigned_to_user_id") @db.Uuid
+  channel               CommunicationChannel @default(WHATSAPP)
+  externalContact       String               @map("external_contact") @db.VarChar(64)
+  contactName           String?              @map("contact_name") @db.VarChar(140)
+  status                ConversationStatus   @default(AI_HANDLING)
+  aiEnabled             Boolean              @default(true) @map("ai_enabled")
+  handoverReason        String?              @map("handover_reason") @db.VarChar(240)
+  unreadCount           Int                  @default(0) @map("unread_count")
+  lastCustomerMessageAt DateTime?            @map("last_customer_message_at") @db.Timestamptz(6)
+  lastMessageAt         DateTime?            @map("last_message_at") @db.Timestamptz(6)
+  lastMessagePreview    String?              @map("last_message_preview") @db.VarChar(240)
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company        Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead           Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  customer       Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  assignedToUser User?              @relation("AssignedConversations", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  messages       CommunicationLog[]
+
+  @@unique([companyId, channel, externalContact], map: "uq_conversations_company_channel_contact")
+  @@index([companyId, status, lastMessageAt(sort: Desc)], map: "idx_conversations_company_status")
+  @@index([companyId, assignedToUserId, lastMessageAt(sort: Desc)], map: "idx_conversations_company_assignee")
+  @@map("conversations")
+}
+
+model WhatsAppTemplate {
+  id                 String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String           @map("company_id") @db.Uuid
+  name               String           @db.VarChar(120)
+  category           TemplateCategory @default(UTILITY)
+  language           String           @default("en") @db.VarChar(16)
+  purpose            TemplatePurpose  @default(CUSTOM)
+  bodyText           String           @map("body_text")
+  variablesJson      Json             @default("[]") @map("variables_json")
+  status             TemplateStatus   @default(DRAFT)
+  providerTemplateId String?          @map("provider_template_id") @db.VarChar(120)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  messages CommunicationLog[]
+
+  @@unique([companyId, name, language], map: "uq_whatsapp_templates_company_name_lang")
+  @@index([companyId, status, purpose], map: "idx_whatsapp_templates_company_status")
+  @@map("whatsapp_templates")
+}
+
+model WebhookEvent {
+  id              String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String               @map("company_id") @db.Uuid
+  channel         CommunicationChannel @default(WHATSAPP)
+  externalEventId String               @map("external_event_id") @db.VarChar(180)
+  eventType       String               @map("event_type") @db.VarChar(80)
+  payloadHash     String               @map("payload_hash") @db.VarChar(64)
+  status          WebhookEventStatus   @default(RECEIVED)
+  errorMessage    String?              @map("error_message")
+  createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  lead    Lead?   @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, channel, externalEventId], map: "uq_webhook_events_dedup")
+  @@index([companyId, createdAt(sort: Desc)], map: "idx_webhook_events_company_created")
+  @@map("webhook_events")
+}
+
+model CommunicationLog {
+  id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String               @map("company_id") @db.Uuid
+  leadId            String?              @map("lead_id") @db.Uuid
+  conversationId    String?              @map("conversation_id") @db.Uuid
+  templateId        String?              @map("template_id") @db.Uuid
+  channel           CommunicationChannel
+  direction         MessageDirection
+  status            DeliveryStatus
+  providerMessageId String?              @map("provider_message_id") @db.VarChar(160)
+  bodyText          String?              @map("body_text")
+  errorMessage      String?              @map("error_message")
+  isAiGenerated     Boolean              @default(false) @map("is_ai_generated")
+  openedAt          DateTime?            @map("opened_at") @db.Timestamptz(6)
+  clickedAt         DateTime?            @map("clicked_at") @db.Timestamptz(6)
+  repliedAt         DateTime?            @map("replied_at") @db.Timestamptz(6)
+  deliveredAt       DateTime?            @map("delivered_at") @db.Timestamptz(6)
+  readAt            DateTime?            @map("read_at") @db.Timestamptz(6)
+  failedAt          DateTime?            @map("failed_at") @db.Timestamptz(6)
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company      Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead         Lead?             @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  conversation Conversation?     @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  template     WhatsAppTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
 
   @@index([companyId, channel, createdAt(sort: Desc)], map: "idx_comm_logs_company_channel")
   @@index([companyId, channel, status, createdAt], map: "idx_comm_logs_company_status")
+  @@index([companyId, providerMessageId], map: "idx_comm_logs_company_provider_msg")
+  @@index([conversationId, createdAt], map: "idx_comm_logs_conversation_created")
   @@map("communication_logs")
 }
 
@@ -471,18 +607,23 @@ model VoiceCallLog {
 }
 
 model Integration {
-  id           String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId    String             @map("company_id") @db.Uuid
-  channel      IntegrationChannel
-  provider     String             @db.VarChar(80)
-  status       IntegrationStatus  @default(DISCONNECTED)
-  lastSyncedAt DateTime?          @map("last_synced_at") @db.Timestamptz(6)
-  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id             String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String             @map("company_id") @db.Uuid
+  channel        IntegrationChannel
+  provider       String             @db.VarChar(80)
+  status         IntegrationStatus  @default(DISCONNECTED)
+  phoneNumberId  String?            @map("phone_number_id") @db.VarChar(80)
+  wabaId         String?            @map("waba_id") @db.VarChar(80)
+  credentialsEnc String?            @map("credentials_enc")
+  configJson     Json               @default("{}") @map("config_json")
+  lastSyncedAt   DateTime?          @map("last_synced_at") @db.Timestamptz(6)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@unique([companyId, channel], map: "uq_integrations_company_channel")
   @@index([companyId, status], map: "idx_integrations_company_status")
+  @@index([channel, phoneNumberId], map: "idx_integrations_channel_phone_id")
   @@map("integrations")
 }

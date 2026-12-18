@@ -5,6 +5,7 @@ import {
   FileText,
   Kanban,
   LayoutDashboard,
+  MessageSquare,
   Settings,
   Target,
   Users,
@@ -65,6 +66,17 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
         label: "Follow-ups",
         href: "/console/crm/follow-ups",
         icon: CalendarCheck2,
+        requiredPermission: "leads:write",
+      },
+    ],
+  },
+  {
+    title: "Automation & Channels",
+    items: [
+      {
+        label: "WhatsApp",
+        href: "/console/whatsapp",
+        icon: MessageSquare,
         requiredPermission: "leads:write",
       },
     ],
