@@ -1,8 +1,12 @@
 import {
   Activity,
+  CalendarCheck2,
+  Contact,
   FileText,
+  Kanban,
   LayoutDashboard,
   Settings,
+  Target,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -33,6 +37,35 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
         label: "System Overview",
         href: "/console",
         icon: Activity,
+      },
+    ],
+  },
+  {
+    title: "CRM",
+    items: [
+      {
+        label: "Leads",
+        href: "/console/crm/leads",
+        icon: Target,
+        requiredPermission: "leads:write",
+      },
+      {
+        label: "Pipeline",
+        href: "/console/crm/pipeline",
+        icon: Kanban,
+        requiredPermission: "leads:write",
+      },
+      {
+        label: "Customers",
+        href: "/console/crm/customers",
+        icon: Contact,
+        requiredPermission: "leads:write",
+      },
+      {
+        label: "Follow-ups",
+        href: "/console/crm/follow-ups",
+        icon: CalendarCheck2,
+        requiredPermission: "leads:write",
       },
     ],
   },

@@ -55,10 +55,26 @@ enum LeadSource {
 enum LeadStatus {
   NEW
   CONTACTED
+  INTERESTED
   QUALIFIED
   SITE_VISIT
+  NEGOTIATION
   CONVERTED
   LOST
+  FOLLOW_UP
+}
+
+enum LeadPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum LeadIntent {
+  BUY
+  RENT
+  INVEST
 }
 
 enum PropertyType {
@@ -81,6 +97,29 @@ enum FollowUpStatus {
   PENDING
   COMPLETED
   CANCELLED
+}
+
+enum FollowUpType {
+  CALL
+  WHATSAPP
+  EMAIL
+  SITE_VISIT
+  MEETING
+  OTHER
+}
+
+enum LeadActivityType {
+  CREATED
+  UPDATED
+  STATUS_CHANGED
+  ASSIGNED
+  NOTE_ADDED
+  CONVERTED
+  ARCHIVED
+  RESTORED
+  FOLLOW_UP_CREATED
+  FOLLOW_UP_COMPLETED
+  PROPERTY_INTEREST_LINKED
 }
 
 enum CommunicationChannel {
@@ -136,17 +175,19 @@ model Company {
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  users             User[]
-  sessions          Session[]
-  auditLogs         AuditLog[]
-  automationEvents  AutomationEvent[]
-  customers         Customer[]
-  properties        Property[]
-  leads             Lead[]
-  followUps         FollowUp[]
-  communicationLogs CommunicationLog[]
-  voiceCallLogs     VoiceCallLog[]
-  integrations      Integration[]
+  users                 User[]
+  sessions              Session[]
+  auditLogs             AuditLog[]
+  automationEvents      AutomationEvent[]
+  customers             Customer[]
+  properties            Property[]
+  leads                 Lead[]
+  followUps             FollowUp[]
+  leadActivities        LeadActivity[]
+  leadPropertyInterests LeadPropertyInterest[]
+  communicationLogs     CommunicationLog[]
+  voiceCallLogs         VoiceCallLog[]
+  integrations          Integration[]
 
   @@map("companies")
 }
@@ -163,11 +204,12 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company           Company?   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  company           Company?       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sessions          Session[]
   auditLogs         AuditLog[]
-  assignedLeads     Lead[]     @relation("AssignedLeads")
-  assignedFollowUps FollowUp[] @relation("AssignedFollowUps")
+  assignedLeads     Lead[]         @relation("AssignedLeads")
+  assignedFollowUps FollowUp[]     @relation("AssignedFollowUps")
+  leadActivities    LeadActivity[] @relation("LeadActivityActor")
 
   @@index([companyId, role, status], map: "idx_users_company_role_status")
   @@map("users")
@@ -232,18 +274,29 @@ model AutomationEvent {
 }
 
 model Customer {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId String   @map("company_id") @db.Uuid
-  fullName  String   @map("full_name") @db.VarChar(140)
-  email     String?  @db.VarChar(255)
-  phone     String?  @db.VarChar(32)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String    @map("company_id") @db.Uuid
+  fullName          String    @map("full_name") @db.VarChar(140)
+  email             String?   @db.VarChar(255)
+  phone             String?   @db.VarChar(32)
+  companyName       String?   @map("company_name") @db.VarChar(160)
+  address           String?   @db.VarChar(240)
+  preferredLocation String?   @map("preferred_location") @db.VarChar(160)
+  budgetMin         Decimal?  @map("budget_min") @db.Decimal(14, 2)
+  budgetMax         Decimal?  @map("budget_max") @db.Decimal(14, 2)
+  notes             String?
+  archivedAt        DateTime? @map("archived_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  leads   Lead[]
+  company        Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  leads          Lead[]
+  followUps      FollowUp[]
+  leadActivities LeadActivity[]
 
   @@index([companyId, createdAt(sort: Desc)], map: "idx_customers_company_created")
+  @@index([companyId, email], map: "idx_customers_company_email")
+  @@index([companyId, phone], map: "idx_customers_company_phone")
   @@map("customers")
 }
 
@@ -260,35 +313,49 @@ model Property {
   createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company         Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  interestedLeads Lead[]  @relation("PropertyLeads")
+  company         Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  interestedLeads Lead[]                 @relation("PropertyLeads")
+  leadInterests   LeadPropertyInterest[]
 
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_properties_company_status")
   @@map("properties")
 }
 
 model Lead {
-  id                   String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId            String     @map("company_id") @db.Uuid
-  assignedToUserId     String?    @map("assigned_to_user_id") @db.Uuid
-  customerId           String?    @map("customer_id") @db.Uuid
-  interestedPropertyId String?    @map("interested_property_id") @db.Uuid
-  fullName             String     @map("full_name") @db.VarChar(140)
-  email                String?    @db.VarChar(255)
-  phone                String?    @db.VarChar(32)
-  source               LeadSource @default(WEBSITE)
-  status               LeadStatus @default(NEW)
-  qualifiedAt          DateTime?  @map("qualified_at") @db.Timestamptz(6)
-  convertedAt          DateTime?  @map("converted_at") @db.Timestamptz(6)
-  lostAt               DateTime?  @map("lost_at") @db.Timestamptz(6)
-  createdAt            DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                    String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId             String        @map("company_id") @db.Uuid
+  assignedToUserId      String?       @map("assigned_to_user_id") @db.Uuid
+  customerId            String?       @map("customer_id") @db.Uuid
+  interestedPropertyId  String?       @map("interested_property_id") @db.Uuid
+  fullName              String        @map("full_name") @db.VarChar(140)
+  email                 String?       @db.VarChar(255)
+  phone                 String?       @db.VarChar(32)
+  source                LeadSource    @default(WEBSITE)
+  status                LeadStatus    @default(NEW)
+  priority              LeadPriority  @default(MEDIUM)
+  intent                LeadIntent    @default(BUY)
+  budgetMin             Decimal?      @map("budget_min") @db.Decimal(14, 2)
+  budgetMax             Decimal?      @map("budget_max") @db.Decimal(14, 2)
+  preferredLocation     String?       @map("preferred_location") @db.VarChar(160)
+  preferredPropertyType PropertyType? @map("preferred_property_type")
+  preferredBhk          Int?          @map("preferred_bhk")
+  nextAction            String?       @map("next_action") @db.VarChar(240)
+  nextFollowUpAt        DateTime?     @map("next_follow_up_at") @db.Timestamptz(6)
+  notes                 String?
+  archivedAt            DateTime?     @map("archived_at") @db.Timestamptz(6)
+  qualifiedAt           DateTime?     @map("qualified_at") @db.Timestamptz(6)
+  convertedAt           DateTime?     @map("converted_at") @db.Timestamptz(6)
+  lostAt                DateTime?     @map("lost_at") @db.Timestamptz(6)
+  createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company            Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  assignedToUser     User?              @relation("AssignedLeads", fields: [assignedToUserId], references: [id], onDelete: SetNull)
-  customer           Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  interestedProperty Property?          @relation("PropertyLeads", fields: [interestedPropertyId], references: [id], onDelete: SetNull)
+  company            Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assignedToUser     User?                  @relation("AssignedLeads", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  customer           Customer?              @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  interestedProperty Property?              @relation("PropertyLeads", fields: [interestedPropertyId], references: [id], onDelete: SetNull)
   followUps          FollowUp[]
+  activities         LeadActivity[]
+  propertyInterests  LeadPropertyInterest[]
   communicationLogs  CommunicationLog[]
   voiceCallLogs      VoiceCallLog[]
 
@@ -296,6 +363,8 @@ model Lead {
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_leads_company_status")
   @@index([companyId, source, createdAt(sort: Desc)], map: "idx_leads_company_source")
   @@index([companyId, assignedToUserId, status], map: "idx_leads_company_assignee")
+  @@index([companyId, archivedAt, createdAt(sort: Desc)], map: "idx_leads_company_archived")
+  @@index([companyId, priority, status], map: "idx_leads_company_priority")
   @@map("leads")
 }
 
@@ -303,21 +372,66 @@ model FollowUp {
   id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   companyId        String         @map("company_id") @db.Uuid
   leadId           String         @map("lead_id") @db.Uuid
+  customerId       String?        @map("customer_id") @db.Uuid
   assignedToUserId String?        @map("assigned_to_user_id") @db.Uuid
   title            String         @db.VarChar(200)
+  followUpType     FollowUpType   @default(CALL) @map("follow_up_type")
+  priority         LeadPriority   @default(MEDIUM)
   dueAt            DateTime       @map("due_at") @db.Timestamptz(6)
   completedAt      DateTime?      @map("completed_at") @db.Timestamptz(6)
   status           FollowUpStatus @default(PENDING)
+  notes            String?
+  outcome          String?
   createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company        Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  lead           Lead    @relation(fields: [leadId], references: [id], onDelete: Cascade)
-  assignedToUser User?   @relation("AssignedFollowUps", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  company        Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead           Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  customer       Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  assignedToUser User?     @relation("AssignedFollowUps", fields: [assignedToUserId], references: [id], onDelete: SetNull)
 
   @@index([companyId, status, dueAt], map: "idx_follow_ups_company_status_due")
   @@index([companyId, assignedToUserId, status], map: "idx_follow_ups_company_assignee")
+  @@index([companyId, leadId, dueAt], map: "idx_follow_ups_company_lead")
   @@map("follow_ups")
+}
+
+model LeadActivity {
+  id           String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String           @map("company_id") @db.Uuid
+  leadId       String           @map("lead_id") @db.Uuid
+  customerId   String?          @map("customer_id") @db.Uuid
+  actorUserId  String?          @map("actor_user_id") @db.Uuid
+  activityType LeadActivityType @map("activity_type")
+  summary      String           @db.VarChar(300)
+  metadataJson Json             @default("{}") @map("metadata_json")
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead      Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  customer  Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  actorUser User?     @relation("LeadActivityActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, leadId, createdAt(sort: Desc)], map: "idx_lead_activities_company_lead")
+  @@index([companyId, customerId, createdAt(sort: Desc)], map: "idx_lead_activities_company_customer")
+  @@map("lead_activities")
+}
+
+model LeadPropertyInterest {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  leadId     String   @map("lead_id") @db.Uuid
+  propertyId String   @map("property_id") @db.Uuid
+  notes      String?  @db.VarChar(300)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead     Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  @@unique([leadId, propertyId], map: "uq_lead_property_interest")
+  @@index([companyId, leadId], map: "idx_lead_prop_interest_company_lead")
+  @@map("lead_property_interests")
 }
 
 model CommunicationLog {

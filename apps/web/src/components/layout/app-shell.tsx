@@ -140,10 +140,10 @@ export function AppShell({ user, permissions, children }: AppShellProps) {
         <div className="rounded border border-slate-800 bg-slate-950/50 px-3 py-2.5">
           <div className="flex items-center gap-2 text-[11px] font-medium text-slate-300">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-            <span>Stage 2: Dashboard Active</span>
+            <span>Stage 3: Enterprise CRM</span>
           </div>
           <p className="mt-1 text-[11px] text-slate-400">
-            Tenant-isolated analytics, RBAC, audit logs, and AI service gateway.
+            Leads, pipeline, customers, follow-ups, analytics, and RBAC.
           </p>
         </div>
       </div>

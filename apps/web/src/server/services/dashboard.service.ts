@@ -188,21 +188,23 @@ export async function getDashboardMetrics(
         SELECT
           COUNT(*)::int AS total_leads,
           COUNT(*) FILTER (WHERE l.status = 'NEW')::int AS new_leads,
-          COUNT(*) FILTER (WHERE l.status IN ('QUALIFIED', 'SITE_VISIT', 'CONVERTED'))::int AS qualified_leads,
+          COUNT(*) FILTER (WHERE l.status IN ('QUALIFIED', 'SITE_VISIT', 'NEGOTIATION', 'CONVERTED'))::int AS qualified_leads,
           COUNT(*) FILTER (WHERE l.status = 'SITE_VISIT')::int AS site_visit_leads,
           COUNT(*) FILTER (WHERE l.status = 'CONVERTED')::int AS converted_leads,
           COUNT(*) FILTER (WHERE l.status = 'LOST')::int AS lost_leads
         FROM leads l
         WHERE l.company_id = ${companyId}::uuid
+          AND l.archived_at IS NULL
           AND l.created_at >= ${range.start}
           AND l.created_at <= ${range.end}
           ${assigneeFilterSql}
       `,
 
-      // 2. Total Customers (created up to range.end)
+      // 2. Total Customers (created up to range.end, non-archived)
       tx.customer.count({
         where: {
           companyId,
+          archivedAt: null,
           createdAt: { lte: range.end },
         },
       }),
@@ -232,6 +234,7 @@ export async function getDashboardMetrics(
           COUNT(*)::int AS count
         FROM leads l
         WHERE l.company_id = ${companyId}::uuid
+          AND l.archived_at IS NULL
           AND l.created_at >= ${range.start}
           AND l.created_at <= ${range.end}
           ${assigneeFilterSql}
@@ -246,6 +249,7 @@ export async function getDashboardMetrics(
           COUNT(*)::int AS count
         FROM leads l
         WHERE l.company_id = ${companyId}::uuid
+          AND l.archived_at IS NULL
           AND l.status = 'CONVERTED'
           AND COALESCE(l.converted_at, l.updated_at) >= ${range.start}
           AND COALESCE(l.converted_at, l.updated_at) <= ${range.end}
@@ -259,6 +263,7 @@ export async function getDashboardMetrics(
         SELECT l.status::text AS status, COUNT(*)::int AS count
         FROM leads l
         WHERE l.company_id = ${companyId}::uuid
+          AND l.archived_at IS NULL
           AND l.created_at >= ${range.start}
           AND l.created_at <= ${range.end}
           ${assigneeFilterSql}
@@ -271,6 +276,7 @@ export async function getDashboardMetrics(
         SELECT l.source::text AS source, COUNT(*)::int AS count
         FROM leads l
         WHERE l.company_id = ${companyId}::uuid
+          AND l.archived_at IS NULL
           AND l.created_at >= ${range.start}
           AND l.created_at <= ${range.end}
           ${assigneeFilterSql}
@@ -351,12 +357,13 @@ export async function getDashboardMetrics(
           u.full_name,
           u.role::text AS role,
           COUNT(l.id)::int AS leads_assigned,
-          COUNT(l.id) FILTER (WHERE l.status IN ('QUALIFIED', 'SITE_VISIT', 'CONVERTED'))::int AS qualified_leads,
+          COUNT(l.id) FILTER (WHERE l.status IN ('QUALIFIED', 'SITE_VISIT', 'NEGOTIATION', 'CONVERTED'))::int AS qualified_leads,
           COUNT(l.id) FILTER (WHERE l.status = 'CONVERTED')::int AS converted_leads
         FROM users u
         LEFT JOIN leads l
           ON l.assigned_to_user_id = u.id
           AND l.company_id = ${companyId}::uuid
+          AND l.archived_at IS NULL
           AND l.created_at >= ${range.start}
           AND l.created_at <= ${range.end}
         WHERE u.company_id = ${companyId}::uuid
