@@ -1,6 +1,7 @@
 import {
   Activity,
   FileText,
+  LayoutDashboard,
   Settings,
   Users,
   type LucideIcon,
@@ -22,6 +23,12 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
   {
     title: "Overview",
     items: [
+      {
+        label: "Dashboard",
+        href: "/console/dashboard",
+        icon: LayoutDashboard,
+        requiredPermission: "reports:read",
+      },
       {
         label: "System Overview",
         href: "/console",

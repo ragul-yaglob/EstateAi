@@ -41,6 +41,89 @@ enum EventStatus {
   FAILED
 }
 
+enum LeadSource {
+  WEBSITE
+  WHATSAPP
+  FACEBOOK
+  INSTAGRAM
+  VOICE_CALL
+  CSV_IMPORT
+  REFERRAL
+  MANUAL
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  SITE_VISIT
+  CONVERTED
+  LOST
+}
+
+enum PropertyType {
+  APARTMENT
+  VILLA
+  PLOT
+  COMMERCIAL
+  PENTHOUSE
+  STUDIO
+}
+
+enum PropertyStatus {
+  AVAILABLE
+  RESERVED
+  SOLD
+  INACTIVE
+}
+
+enum FollowUpStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+}
+
+enum CommunicationChannel {
+  WHATSAPP
+  EMAIL
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum DeliveryStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  OPENED
+  CLICKED
+  REPLIED
+  FAILED
+}
+
+enum VoiceCallStatus {
+  INITIATED
+  ANSWERED
+  NO_ANSWER
+  BUSY
+  FAILED
+}
+
+enum IntegrationChannel {
+  WHATSAPP
+  EMAIL
+  VOICE
+}
+
+enum IntegrationStatus {
+  DISCONNECTED
+  CONNECTED
+  ERROR
+}
+
 model Company {
   id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name         String        @db.VarChar(160)
@@ -53,10 +136,17 @@ model Company {
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  users            User[]
-  sessions         Session[]
-  auditLogs        AuditLog[]
-  automationEvents AutomationEvent[]
+  users             User[]
+  sessions          Session[]
+  auditLogs         AuditLog[]
+  automationEvents  AutomationEvent[]
+  customers         Customer[]
+  properties        Property[]
+  leads             Lead[]
+  followUps         FollowUp[]
+  communicationLogs CommunicationLog[]
+  voiceCallLogs     VoiceCallLog[]
+  integrations      Integration[]
 
   @@map("companies")
 }
@@ -73,9 +163,11 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company   Company?   @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  sessions  Session[]
-  auditLogs AuditLog[]
+  company           Company?   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  sessions          Session[]
+  auditLogs         AuditLog[]
+  assignedLeads     Lead[]     @relation("AssignedLeads")
+  assignedFollowUps FollowUp[] @relation("AssignedFollowUps")
 
   @@index([companyId, role, status], map: "idx_users_company_role_status")
   @@map("users")
@@ -137,4 +229,146 @@ model AutomationEvent {
   @@index([companyId, status, createdAt], map: "idx_automation_events_company_status")
   @@index([status, createdAt], map: "idx_automation_events_dispatch")
   @@map("automation_events")
+}
+
+model Customer {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  fullName  String   @map("full_name") @db.VarChar(140)
+  email     String?  @db.VarChar(255)
+  phone     String?  @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  leads   Lead[]
+
+  @@index([companyId, createdAt(sort: Desc)], map: "idx_customers_company_created")
+  @@map("customers")
+}
+
+model Property {
+  id           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String         @map("company_id") @db.Uuid
+  title        String         @db.VarChar(200)
+  location     String         @db.VarChar(160)
+  propertyType PropertyType   @default(APARTMENT) @map("property_type")
+  bhk          Int?
+  price        Decimal?       @db.Decimal(14, 2)
+  status       PropertyStatus @default(AVAILABLE)
+  enquiryCount Int            @default(0) @map("enquiry_count")
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company         Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  interestedLeads Lead[]  @relation("PropertyLeads")
+
+  @@index([companyId, status, createdAt(sort: Desc)], map: "idx_properties_company_status")
+  @@map("properties")
+}
+
+model Lead {
+  id                   String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId            String     @map("company_id") @db.Uuid
+  assignedToUserId     String?    @map("assigned_to_user_id") @db.Uuid
+  customerId           String?    @map("customer_id") @db.Uuid
+  interestedPropertyId String?    @map("interested_property_id") @db.Uuid
+  fullName             String     @map("full_name") @db.VarChar(140)
+  email                String?    @db.VarChar(255)
+  phone                String?    @db.VarChar(32)
+  source               LeadSource @default(WEBSITE)
+  status               LeadStatus @default(NEW)
+  qualifiedAt          DateTime?  @map("qualified_at") @db.Timestamptz(6)
+  convertedAt          DateTime?  @map("converted_at") @db.Timestamptz(6)
+  lostAt               DateTime?  @map("lost_at") @db.Timestamptz(6)
+  createdAt            DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company            Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assignedToUser     User?              @relation("AssignedLeads", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  customer           Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  interestedProperty Property?          @relation("PropertyLeads", fields: [interestedPropertyId], references: [id], onDelete: SetNull)
+  followUps          FollowUp[]
+  communicationLogs  CommunicationLog[]
+  voiceCallLogs      VoiceCallLog[]
+
+  @@index([companyId, createdAt(sort: Desc)], map: "idx_leads_company_created")
+  @@index([companyId, status, createdAt(sort: Desc)], map: "idx_leads_company_status")
+  @@index([companyId, source, createdAt(sort: Desc)], map: "idx_leads_company_source")
+  @@index([companyId, assignedToUserId, status], map: "idx_leads_company_assignee")
+  @@map("leads")
+}
+
+model FollowUp {
+  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String         @map("company_id") @db.Uuid
+  leadId           String         @map("lead_id") @db.Uuid
+  assignedToUserId String?        @map("assigned_to_user_id") @db.Uuid
+  title            String         @db.VarChar(200)
+  dueAt            DateTime       @map("due_at") @db.Timestamptz(6)
+  completedAt      DateTime?      @map("completed_at") @db.Timestamptz(6)
+  status           FollowUpStatus @default(PENDING)
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company        Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead           Lead    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assignedToUser User?   @relation("AssignedFollowUps", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, dueAt], map: "idx_follow_ups_company_status_due")
+  @@index([companyId, assignedToUserId, status], map: "idx_follow_ups_company_assignee")
+  @@map("follow_ups")
+}
+
+model CommunicationLog {
+  id        String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String               @map("company_id") @db.Uuid
+  leadId    String?              @map("lead_id") @db.Uuid
+  channel   CommunicationChannel
+  direction MessageDirection
+  status    DeliveryStatus
+  openedAt  DateTime?            @map("opened_at") @db.Timestamptz(6)
+  clickedAt DateTime?            @map("clicked_at") @db.Timestamptz(6)
+  repliedAt DateTime?            @map("replied_at") @db.Timestamptz(6)
+  createdAt DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead    Lead?   @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, channel, createdAt(sort: Desc)], map: "idx_comm_logs_company_channel")
+  @@index([companyId, channel, status, createdAt], map: "idx_comm_logs_company_status")
+  @@map("communication_logs")
+}
+
+model VoiceCallLog {
+  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String          @map("company_id") @db.Uuid
+  leadId            String?         @map("lead_id") @db.Uuid
+  status            VoiceCallStatus
+  durationSeconds   Int             @default(0) @map("duration_seconds")
+  qualifiedFromCall Boolean         @default(false) @map("qualified_from_call")
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead    Lead?   @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, createdAt(sort: Desc)], map: "idx_voice_calls_company_status")
+  @@map("voice_call_logs")
+}
+
+model Integration {
+  id           String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String             @map("company_id") @db.Uuid
+  channel      IntegrationChannel
+  provider     String             @db.VarChar(80)
+  status       IntegrationStatus  @default(DISCONNECTED)
+  lastSyncedAt DateTime?          @map("last_synced_at") @db.Timestamptz(6)
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, channel], map: "uq_integrations_company_channel")
+  @@index([companyId, status], map: "idx_integrations_company_status")
+  @@map("integrations")
 }
