@@ -486,7 +486,7 @@ export function DashboardView({
               <PanelContent>
                 {!data.automations.email.providerTelemetryAvailable && (
                   <p className="mb-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                    Email provider telemetry (opens/clicks) is unavailable until Stage 5 email provider integration is connected.
+                    Open and click rate telemetry is disabled or unavailable from the current email provider configuration.
                   </p>
                 )}
                 <dl className="divide-y divide-slate-200 text-xs">
@@ -503,24 +503,30 @@ export function DashboardView({
                     </dd>
                   </div>
                   <div className="flex justify-between py-2">
-                    <dt className="text-slate-600">Emails Failed</dt>
+                    <dt className="text-slate-600">Failed / Bounced</dt>
                     <dd className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {data.automations.email.emailsFailed}
+                      {data.automations.email.emailsFailed} / {data.automations.email.emailsBounced}
                     </dd>
                   </div>
                   <div className="flex justify-between py-2">
-                    <dt className="text-slate-600">Opens</dt>
+                    <dt className="text-slate-600">Replies / Active Threads</dt>
+                    <dd className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {data.automations.email.repliesReceived} / {data.automations.email.activeConversations}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-slate-600">Opens / Open Rate</dt>
                     <dd className="font-mono text-slate-700 tabular-nums">
                       {data.automations.email.opens !== null
-                        ? data.automations.email.opens
+                        ? `${data.automations.email.opens} (${data.automations.email.openRate ?? 0}%)`
                         : "Unavailable"}
                     </dd>
                   </div>
                   <div className="flex justify-between py-2">
-                    <dt className="text-slate-600">Clicks</dt>
+                    <dt className="text-slate-600">Clicks / Click Rate</dt>
                     <dd className="font-mono text-slate-700 tabular-nums">
                       {data.automations.email.clicks !== null
-                        ? data.automations.email.clicks
+                        ? `${data.automations.email.clicks} (${data.automations.email.clickRate ?? 0}%)`
                         : "Unavailable"}
                     </dd>
                   </div>

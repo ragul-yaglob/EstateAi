@@ -104,7 +104,7 @@ describe("Dashboard Tenant Isolation, RBAC, and Honesty", () => {
       .mockResolvedValueOnce([]) // propertyInterestTrend
       .mockResolvedValueOnce([]) // recentActivityRows
       .mockResolvedValueOnce([{ total: 0 }]) // recentActivityCount
-      .mockResolvedValueOnce([{ active_conversations: 0, ai_handled_conversations: 0, human_handovers: 0 }]); // waConvAgg
+      .mockResolvedValueOnce([{ channel: "WHATSAPP", active_conversations: 0, ai_handled_conversations: 0, human_handovers: 0 }]); // convAgg
     mockCustomerCount.mockResolvedValueOnce(0);
     mockIntegrationFindMany.mockResolvedValueOnce([]);
     mockPropertyFindMany.mockResolvedValueOnce([]);

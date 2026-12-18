@@ -52,8 +52,13 @@ export interface DashboardPayload {
       emailsSent: number;
       emailsDelivered: number;
       emailsFailed: number;
+      emailsBounced: number;
+      repliesReceived: number;
+      activeConversations: number;
       opens: number | null;
       clicks: number | null;
+      openRate: number | null;
+      clickRate: number | null;
       providerTelemetryAvailable: boolean;
     };
     voice: {
@@ -290,7 +295,7 @@ export async function getDashboardMetrics(
       // 8. Integration Connection States
       tx.integration.findMany({
         where: { companyId },
-        select: { channel: true, provider: true, status: true },
+        select: { channel: true, provider: true, status: true, configJson: true },
       }),
 
       // 9. WhatsApp & Email Aggregations
@@ -300,6 +305,7 @@ export async function getDashboardMetrics(
           sent_count: number;
           delivered_count: number;
           failed_count: number;
+          bounced_count: number;
           reply_count: number;
           open_count: number;
           click_count: number;
@@ -308,9 +314,10 @@ export async function getDashboardMetrics(
       >`
         SELECT
           c.channel::text AS channel,
-          COUNT(*) FILTER (WHERE c.direction = 'OUTBOUND' AND c.status IN ('SENT', 'DELIVERED', 'READ', 'OPENED', 'CLICKED'))::int AS sent_count,
+          COUNT(*) FILTER (WHERE c.direction = 'OUTBOUND' AND c.status IN ('SENT', 'DELIVERED', 'READ', 'OPENED', 'CLICKED', 'BOUNCED'))::int AS sent_count,
           COUNT(*) FILTER (WHERE c.direction = 'OUTBOUND' AND c.status IN ('DELIVERED', 'READ', 'OPENED', 'CLICKED'))::int AS delivered_count,
           COUNT(*) FILTER (WHERE c.status = 'FAILED')::int AS failed_count,
+          COUNT(*) FILTER (WHERE c.status = 'BOUNCED')::int AS bounced_count,
           COUNT(*) FILTER (WHERE c.direction = 'INBOUND' OR c.status = 'REPLIED')::int AS reply_count,
           COUNT(*) FILTER (WHERE c.opened_at IS NOT NULL OR c.status = 'OPENED')::int AS open_count,
           COUNT(*) FILTER (WHERE c.clicked_at IS NOT NULL OR c.status = 'CLICKED')::int AS click_count,
@@ -525,15 +532,17 @@ export async function getDashboardMetrics(
         )::int AS total
       `,
 
-      // 18. WhatsApp Conversation AI & Human Handover Counts
+      // 18. Channel Conversation AI & Human Handover Counts
       tx.$queryRaw<
         Array<{
+          channel: string;
           active_conversations: number;
           ai_handled_conversations: number;
           human_handovers: number;
         }>
       >`
         SELECT
+          conv.channel::text AS channel,
           COUNT(*) FILTER (WHERE conv.status IN ('OPEN', 'AI_HANDLING', 'HUMAN_HANDOVER'))::int AS active_conversations,
           COUNT(*) FILTER (
             WHERE conv.status = 'AI_HANDLING'
@@ -546,10 +555,10 @@ export async function getDashboardMetrics(
           COUNT(*) FILTER (WHERE conv.status = 'HUMAN_HANDOVER')::int AS human_handovers
         FROM conversations conv
         WHERE conv.company_id = ${companyId}::uuid
-          AND conv.channel = 'WHATSAPP'
           AND COALESCE(conv.last_message_at, conv.created_at) >= ${range.start}
           AND COALESCE(conv.last_message_at, conv.created_at) <= ${range.end}
           ${scopedUserId ? Prisma.sql`AND conv.assigned_to_user_id = ${scopedUserId}::uuid` : Prisma.empty}
+        GROUP BY conv.channel
       `,
     ]);
 
@@ -579,7 +588,15 @@ export async function getDashboardMetrics(
 
     const waInteg = integrationMap.get("WHATSAPP");
     const waComm = commMap.get("WHATSAPP");
-    const waConvAgg = waConvAggRows[0] ?? {
+    const convChannelMap = new Map(
+      waConvAggRows.map((row) => [row.channel ?? "WHATSAPP", row])
+    );
+    const waConvAgg = convChannelMap.get("WHATSAPP") ?? {
+      active_conversations: 0,
+      ai_handled_conversations: 0,
+      human_handovers: 0,
+    };
+    const emailConvAgg = convChannelMap.get("EMAIL") ?? {
       active_conversations: 0,
       ai_handled_conversations: 0,
       human_handovers: 0,
@@ -587,7 +604,9 @@ export async function getDashboardMetrics(
 
     const emailInteg = integrationMap.get("EMAIL");
     const emailComm = commMap.get("EMAIL");
-    const hasEmailProvider = emailInteg?.status === "CONNECTED";
+    const emailCfg = (emailInteg?.configJson ?? {}) as { trackOpensClicks?: boolean };
+    const hasEmailTelemetry =
+      emailInteg?.status === "CONNECTED" && Boolean(emailCfg.trackOpensClicks);
 
     const voiceInteg = integrationMap.get("VOICE");
     const voiceAgg = voiceAggRows[0] ?? {
@@ -661,9 +680,21 @@ export async function getDashboardMetrics(
           emailsSent: emailComm?.sent_count ?? 0,
           emailsDelivered: emailComm?.delivered_count ?? 0,
           emailsFailed: emailComm?.failed_count ?? 0,
-          opens: hasEmailProvider ? (emailComm?.open_count ?? 0) : null,
-          clicks: hasEmailProvider ? (emailComm?.click_count ?? 0) : null,
-          providerTelemetryAvailable: hasEmailProvider,
+          emailsBounced: emailComm?.bounced_count ?? 0,
+          repliesReceived: emailComm?.reply_count ?? 0,
+          activeConversations: Math.max(
+            emailComm?.active_conversations ?? 0,
+            emailConvAgg.active_conversations
+          ),
+          opens: hasEmailTelemetry ? (emailComm?.open_count ?? 0) : null,
+          clicks: hasEmailTelemetry ? (emailComm?.click_count ?? 0) : null,
+          openRate: hasEmailTelemetry
+            ? toPct(emailComm?.open_count ?? 0, emailComm?.sent_count ?? 0)
+            : null,
+          clickRate: hasEmailTelemetry
+            ? toPct(emailComm?.click_count ?? 0, emailComm?.sent_count ?? 0)
+            : null,
+          providerTelemetryAvailable: hasEmailTelemetry,
         },
         voice: {
           integrationStatus: voiceInteg?.status ?? "NOT_CONFIGURED",

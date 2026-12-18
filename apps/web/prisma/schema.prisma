@@ -124,6 +124,9 @@ enum LeadActivityType {
   WHATSAPP_OPT_IN
   AI_QUALIFIED
   HUMAN_HANDOVER
+  EMAIL_UNSUBSCRIBE
+  EMAIL_RESUBSCRIBE
+  EMAIL_BOUNCED
 }
 
 enum CommunicationChannel {
@@ -138,12 +141,16 @@ enum MessageDirection {
 
 enum DeliveryStatus {
   QUEUED
+  DRAFT
+  PENDING_APPROVAL
+  SCHEDULED
   SENT
   DELIVERED
   READ
   OPENED
   CLICKED
   REPLIED
+  BOUNCED
   FAILED
 }
 
@@ -164,9 +171,12 @@ enum TemplateCategory {
 enum TemplatePurpose {
   WELCOME
   NEW_LEAD_ACK
+  PROPERTY_ENQUIRY
+  PROPERTY_RECOMMENDATION
   QUALIFICATION
   FOLLOW_UP_REMINDER
   SITE_VISIT_CONFIRM
+  PAYMENT_ACK
   HUMAN_HANDOVER
   CUSTOM
 }
@@ -176,6 +186,22 @@ enum TemplateStatus {
   PENDING_APPROVAL
   APPROVED
   REJECTED
+}
+
+enum EmailCampaignStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  COMPLETED
+  PAUSED
+  CANCELLED
+}
+
+enum EmailSuppressionReason {
+  UNSUBSCRIBE
+  HARD_BOUNCE
+  COMPLAINT
+  MANUAL
 }
 
 enum WebhookEventStatus {
@@ -229,6 +255,9 @@ model Company {
   leadPropertyInterests LeadPropertyInterest[]
   conversations         Conversation[]
   whatsappTemplates     WhatsAppTemplate[]
+  emailTemplates        EmailTemplate[]
+  emailCampaigns        EmailCampaign[]
+  emailSuppressions     EmailSuppression[]
   webhookEvents         WebhookEvent[]
   communicationLogs     CommunicationLog[]
   voiceCallLogs         VoiceCallLog[]
@@ -254,8 +283,10 @@ model User {
   auditLogs             AuditLog[]
   assignedLeads         Lead[]         @relation("AssignedLeads")
   assignedFollowUps     FollowUp[]     @relation("AssignedFollowUps")
-  leadActivities        LeadActivity[] @relation("LeadActivityActor")
-  assignedConversations Conversation[] @relation("AssignedConversations")
+  leadActivities        LeadActivity[]     @relation("LeadActivityActor")
+  assignedConversations Conversation[]     @relation("AssignedConversations")
+  createdEmailCampaigns EmailCampaign[]    @relation("CampaignCreator")
+  approvedEmails        CommunicationLog[] @relation("EmailApprover")
 
   @@index([companyId, role, status], map: "idx_users_company_role_status")
   @@map("users")
@@ -389,6 +420,8 @@ model Lead {
   purchaseTimeline      String?       @map("purchase_timeline") @db.VarChar(80)
   whatsappOptIn         Boolean       @default(true) @map("whatsapp_opt_in")
   whatsappOptedOutAt    DateTime?     @map("whatsapp_opted_out_at") @db.Timestamptz(6)
+  emailOptIn            Boolean       @default(true) @map("email_opt_in")
+  emailUnsubscribedAt   DateTime?     @map("email_unsubscribed_at") @db.Timestamptz(6)
   nextAction            String?       @map("next_action") @db.VarChar(240)
   nextFollowUpAt        DateTime?     @map("next_follow_up_at") @db.Timestamptz(6)
   notes                 String?
@@ -417,6 +450,7 @@ model Lead {
   @@index([companyId, archivedAt, createdAt(sort: Desc)], map: "idx_leads_company_archived")
   @@index([companyId, priority, status], map: "idx_leads_company_priority")
   @@index([companyId, phone], map: "idx_leads_company_phone")
+  @@index([companyId, email], map: "idx_leads_company_email")
   @@map("leads")
 }
 
@@ -493,8 +527,9 @@ model Conversation {
   customerId            String?              @map("customer_id") @db.Uuid
   assignedToUserId      String?              @map("assigned_to_user_id") @db.Uuid
   channel               CommunicationChannel @default(WHATSAPP)
-  externalContact       String               @map("external_contact") @db.VarChar(64)
+  externalContact       String               @map("external_contact") @db.VarChar(255)
   contactName           String?              @map("contact_name") @db.VarChar(140)
+  subject               String?              @db.VarChar(240)
   status                ConversationStatus   @default(AI_HANDLING)
   aiEnabled             Boolean              @default(true) @map("ai_enabled")
   handoverReason        String?              @map("handover_reason") @db.VarChar(240)
@@ -539,6 +574,72 @@ model WhatsAppTemplate {
   @@map("whatsapp_templates")
 }
 
+model EmailTemplate {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String           @map("company_id") @db.Uuid
+  name            String           @db.VarChar(120)
+  purpose         TemplatePurpose  @default(CUSTOM)
+  subjectTemplate String           @map("subject_template") @db.VarChar(240)
+  bodyText        String           @map("body_text")
+  bodyHtml        String?          @map("body_html")
+  variablesJson   Json             @default("[]") @map("variables_json")
+  status          TemplateStatus   @default(DRAFT)
+  triggerEvent    String?          @map("trigger_event") @db.VarChar(80)
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company   Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaigns EmailCampaign[]
+  messages  CommunicationLog[]
+
+  @@unique([companyId, name], map: "uq_email_templates_company_name")
+  @@index([companyId, status, purpose], map: "idx_email_templates_company_status")
+  @@map("email_templates")
+}
+
+model EmailCampaign {
+  id                String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String              @map("company_id") @db.Uuid
+  templateId        String              @map("template_id") @db.Uuid
+  createdByUserId   String?             @map("created_by_user_id") @db.Uuid
+  name              String              @db.VarChar(160)
+  subject           String              @db.VarChar(240)
+  status            EmailCampaignStatus @default(DRAFT)
+  segmentFilterJson Json                @default("{}") @map("segment_filter_json")
+  scheduledAt       DateTime?           @map("scheduled_at") @db.Timestamptz(6)
+  startedAt         DateTime?           @map("started_at") @db.Timestamptz(6)
+  completedAt       DateTime?           @map("completed_at") @db.Timestamptz(6)
+  totalRecipients   Int                 @default(0) @map("total_recipients")
+  sentCount         Int                 @default(0) @map("sent_count")
+  failedCount       Int                 @default(0) @map("failed_count")
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company       Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  template      EmailTemplate      @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  createdByUser User?              @relation("CampaignCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  messages      CommunicationLog[]
+
+  @@index([companyId, status, createdAt(sort: Desc)], map: "idx_email_campaigns_company_status")
+  @@map("email_campaigns")
+}
+
+model EmailSuppression {
+  id        String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String                 @map("company_id") @db.Uuid
+  email     String                 @db.VarChar(255)
+  reason    EmailSuppressionReason @default(UNSUBSCRIBE)
+  source    String?                @db.VarChar(120)
+  leadId    String?                @map("lead_id") @db.Uuid
+  createdAt DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, email], map: "uq_email_suppressions_company_email")
+  @@index([companyId, createdAt(sort: Desc)], map: "idx_email_suppressions_company_created")
+  @@map("email_suppressions")
+}
+
 model WebhookEvent {
   id              String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   companyId       String               @map("company_id") @db.Uuid
@@ -563,29 +664,49 @@ model CommunicationLog {
   leadId            String?              @map("lead_id") @db.Uuid
   conversationId    String?              @map("conversation_id") @db.Uuid
   templateId        String?              @map("template_id") @db.Uuid
+  emailTemplateId   String?              @map("email_template_id") @db.Uuid
+  emailCampaignId   String?              @map("email_campaign_id") @db.Uuid
   channel           CommunicationChannel
   direction         MessageDirection
   status            DeliveryStatus
   providerMessageId String?              @map("provider_message_id") @db.VarChar(160)
+  subject           String?              @db.VarChar(240)
+  fromEmail         String?              @map("from_email") @db.VarChar(255)
+  toEmail           String?              @map("to_email") @db.VarChar(255)
+  ccEmailsJson      Json                 @default("[]") @map("cc_emails_json")
   bodyText          String?              @map("body_text")
+  htmlBody          String?              @map("html_body")
+  attachmentsJson   Json                 @default("[]") @map("attachments_json")
   errorMessage      String?              @map("error_message")
   isAiGenerated     Boolean              @default(false) @map("is_ai_generated")
+  requiresApproval  Boolean              @default(false) @map("requires_approval")
+  approvedByUserId  String?              @map("approved_by_user_id") @db.Uuid
+  approvedAt        DateTime?            @map("approved_at") @db.Timestamptz(6)
+  aiSummary         String?              @map("ai_summary")
+  retryCount        Int                  @default(0) @map("retry_count")
+  scheduledAt       DateTime?            @map("scheduled_at") @db.Timestamptz(6)
+  sentAt            DateTime?            @map("sent_at") @db.Timestamptz(6)
   openedAt          DateTime?            @map("opened_at") @db.Timestamptz(6)
   clickedAt         DateTime?            @map("clicked_at") @db.Timestamptz(6)
   repliedAt         DateTime?            @map("replied_at") @db.Timestamptz(6)
   deliveredAt       DateTime?            @map("delivered_at") @db.Timestamptz(6)
   readAt            DateTime?            @map("read_at") @db.Timestamptz(6)
+  bouncedAt         DateTime?            @map("bounced_at") @db.Timestamptz(6)
   failedAt          DateTime?            @map("failed_at") @db.Timestamptz(6)
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  company      Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  lead         Lead?             @relation(fields: [leadId], references: [id], onDelete: SetNull)
-  conversation Conversation?     @relation(fields: [conversationId], references: [id], onDelete: SetNull)
-  template     WhatsAppTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  company        Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead           Lead?             @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  conversation   Conversation?     @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  template       WhatsAppTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  emailTemplate  EmailTemplate?    @relation(fields: [emailTemplateId], references: [id], onDelete: SetNull)
+  emailCampaign  EmailCampaign?    @relation(fields: [emailCampaignId], references: [id], onDelete: SetNull)
+  approvedByUser User?             @relation("EmailApprover", fields: [approvedByUserId], references: [id], onDelete: SetNull)
 
   @@index([companyId, channel, createdAt(sort: Desc)], map: "idx_comm_logs_company_channel")
   @@index([companyId, channel, status, createdAt], map: "idx_comm_logs_company_status")
   @@index([companyId, providerMessageId], map: "idx_comm_logs_company_provider_msg")
+  @@index([companyId, channel, status, scheduledAt], map: "idx_comm_logs_company_scheduled")
   @@index([conversationId, createdAt], map: "idx_comm_logs_conversation_created")
   @@map("communication_logs")
 }

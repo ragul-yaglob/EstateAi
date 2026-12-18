@@ -140,10 +140,10 @@ export function AppShell({ user, permissions, children }: AppShellProps) {
         <div className="rounded border border-slate-800 bg-slate-950/50 px-3 py-2.5">
           <div className="flex items-center gap-2 text-[11px] font-medium text-slate-300">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-            <span>Stage 4: WhatsApp Automation</span>
+            <span>Stage 5: Email Automation</span>
           </div>
           <p className="mt-1 text-[11px] text-slate-400">
-            Shared inbox, LangGraph AI agent, templates, and CRM sync.
+            Inbox, LangGraph drafts, templates, campaigns, and CRM sync.
           </p>
         </div>
       </div>
