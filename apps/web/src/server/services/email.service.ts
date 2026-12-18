@@ -670,7 +670,7 @@ export async function removeEmailSuppression(
   });
 }
 
-export async function processSignedUnsubscribeToken(token: string, ipAddress?: string | null) {
+export async function previewUnsubscribeToken(token: string) {
   const verified = verifySignedUnsubscribeToken(token);
   if (!verified) {
     throw new ServiceError("INVALID_UNSUBSCRIBE_TOKEN", "Invalid or tampered unsubscribe token.", 400);
@@ -678,56 +678,117 @@ export async function processSignedUnsubscribeToken(token: string, ipAddress?: s
 
   const { companyId, email } = verified;
   return runInTenantTransaction(companyId, false, async (tx) => {
-    const lead = await tx.lead.findFirst({
-      where: { companyId, archivedAt: null, email: { equals: email, mode: "insensitive" } },
-    });
+    const [company, suppression, activeOptInLead] = await Promise.all([
+      tx.company.findUnique({ where: { id: companyId }, select: { id: true, name: true } }),
+      tx.emailSuppression.findUnique({ where: { companyId_email: { companyId, email } } }),
+      tx.lead.findFirst({
+        where: {
+          companyId,
+          archivedAt: null,
+          email: { equals: email, mode: "insensitive" },
+          emailOptIn: true,
+        },
+        select: { id: true },
+      }),
+    ]);
 
-    await tx.emailSuppression.upsert({
-      where: { companyId_email: { companyId, email } },
-      create: {
-        companyId,
-        email,
-        reason: "UNSUBSCRIBE",
-        source: "one_click_link",
-        leadId: lead?.id ?? null,
-      },
-      update: { reason: "UNSUBSCRIBE", source: "one_click_link" },
-    });
+    if (!company) {
+      throw new ServiceError("UNKNOWN_UNSUBSCRIBE_TENANT", "Organization not found.", 404);
+    }
 
-    await tx.lead.updateMany({
-      where: { companyId, email: { equals: email, mode: "insensitive" } },
-      data: { emailOptIn: false, emailUnsubscribedAt: new Date() },
-    });
+    return {
+      valid: true,
+      email,
+      companyName: company.name,
+      alreadyUnsubscribed: Boolean(suppression) && !activeOptInLead,
+    };
+  });
+}
+
+export async function processSignedUnsubscribeToken(
+  token: string,
+  ipAddress?: string | null,
+  via: "confirmation_page" | "one_click_post" = "one_click_post"
+) {
+  const verified = verifySignedUnsubscribeToken(token);
+  if (!verified) {
+    throw new ServiceError("INVALID_UNSUBSCRIBE_TOKEN", "Invalid or tampered unsubscribe token.", 400);
+  }
+
+  const { companyId, email } = verified;
+  return runInTenantTransaction(companyId, false, async (tx) => {
+    const [company, existingSuppression, matchingLeads] = await Promise.all([
+      tx.company.findUnique({ where: { id: companyId }, select: { name: true } }),
+      tx.emailSuppression.findUnique({ where: { companyId_email: { companyId, email } } }),
+      tx.lead.findMany({
+        where: { companyId, archivedAt: null, email: { equals: email, mode: "insensitive" } },
+        select: { id: true, emailOptIn: true, emailUnsubscribedAt: true },
+      }),
+    ]);
+
+    if (!company) {
+      throw new ServiceError("UNKNOWN_UNSUBSCRIBE_TENANT", "Organization not found.", 404);
+    }
+
+    const hadActiveOptInLead = matchingLeads.some((l) => l.emailOptIn);
+    const alreadyUnsubscribed = Boolean(existingSuppression) && !hadActiveOptInLead;
+    const now = new Date();
+
+    if (!existingSuppression) {
+      await tx.emailSuppression.create({
+        data: {
+          companyId,
+          email,
+          reason: "UNSUBSCRIBE",
+          source: via,
+          leadId: matchingLeads[0]?.id ?? null,
+        },
+      });
+    }
+
+    if (hadActiveOptInLead || matchingLeads.some((l) => !l.emailUnsubscribedAt)) {
+      await tx.lead.updateMany({
+        where: { companyId, email: { equals: email, mode: "insensitive" } },
+        data: { emailOptIn: false, emailUnsubscribedAt: now },
+      });
+    }
 
     await tx.conversation.updateMany({
       where: { companyId, channel: "EMAIL", externalContact: { equals: email, mode: "insensitive" } },
       data: { status: "OPTED_OUT", aiEnabled: false },
     });
 
-    if (lead) {
-      await tx.leadActivity.create({
-        data: {
+    if (!alreadyUnsubscribed) {
+      for (const lead of matchingLeads) {
+        await tx.leadActivity.create({
+          data: {
+            companyId,
+            leadId: lead.id,
+            activityType: "EMAIL_UNSUBSCRIBE",
+            summary: `Customer unsubscribed via signed email request (${via}: ${email})`,
+          },
+        });
+      }
+
+      await writeAuditLog(
+        {
           companyId,
-          leadId: lead.id,
-          activityType: "EMAIL_UNSUBSCRIBE",
-          summary: `Customer unsubscribed via signed email link (${email})`,
+          actorUserId: null,
+          action: "email.unsubscribed",
+          resourceType: "email_suppression",
+          metadata: { email, via, idempotentDuplicate: false },
+          ipAddress,
         },
-      });
+        tx
+      );
     }
 
-    await writeAuditLog(
-      {
-        companyId,
-        actorUserId: null,
-        action: "email.unsubscribed",
-        resourceType: "email_suppression",
-        metadata: { email, via: "signed_token" },
-        ipAddress,
-      },
-      tx
-    );
-
-    return { unsubscribed: true, email };
+    return {
+      unsubscribed: true,
+      alreadyUnsubscribed,
+      email,
+      companyName: company.name,
+    };
   });
 }
 
@@ -1096,7 +1157,8 @@ async function dispatchEmailRecord(
   const senderEmail = params.fromEmail || cfg.fromEmail || "noreply@estateai.local";
   const senderName = params.fromName ?? cfg.fromName ?? "EstateAI Property Advisory";
   const unsubscribeToken = createSignedUnsubscribeToken(params.companyId, params.toEmail);
-  const unsubscribeUrl = `/api/v1/email/unsubscribe?token=${encodeURIComponent(unsubscribeToken)}`;
+  const appBaseUrl = getServerEnv().NEXT_PUBLIC_APP_URL.replace(/\/$/, "");
+  const unsubscribeUrl = `${appBaseUrl}/api/v1/email/unsubscribe?token=${encodeURIComponent(unsubscribeToken)}`;
 
   const sendResult = await provider.sendEmail({
     fromEmail: senderEmail,

@@ -74,6 +74,7 @@ export function assertSafeEmailHeaders(payload: EmailSendPayload): void {
     payload.replyToEmail,
     payload.toEmail,
     payload.subject,
+    payload.unsubscribeUrl,
     ...(payload.ccEmails ?? []),
   ];
   for (const field of fields) {
@@ -83,24 +84,31 @@ export function assertSafeEmailHeaders(payload: EmailSendPayload): void {
   }
 }
 
-function buildMimeMessage(payload: EmailSendPayload): string {
+export function buildMimeHeaders(payload: EmailSendPayload): string[] {
   assertSafeEmailHeaders(payload);
   const fromHeader = payload.fromName
     ? `"${payload.fromName.replace(/"/g, "")}" <${payload.fromEmail}>`
     : payload.fromEmail;
-  const headers = [
+  return [
     `From: ${fromHeader}`,
     `To: ${payload.toEmail}`,
     ...(payload.ccEmails && payload.ccEmails.length > 0 ? [`Cc: ${payload.ccEmails.join(", ")}`] : []),
     ...(payload.replyToEmail ? [`Reply-To: ${payload.replyToEmail}`] : []),
-    ...(payload.unsubscribeUrl ? [`List-Unsubscribe: <${payload.unsubscribeUrl}>`] : []),
+    ...(payload.unsubscribeUrl
+      ? [
+          `List-Unsubscribe: <${payload.unsubscribeUrl}>`,
+          "List-Unsubscribe-Post: List-Unsubscribe=One-Click",
+        ]
+      : []),
     `Subject: ${payload.subject}`,
     "MIME-Version: 1.0",
     "Content-Type: text/plain; charset=UTF-8",
-    "",
-    payload.bodyText,
   ];
-  return headers.join("\r\n");
+}
+
+function buildMimeMessage(payload: EmailSendPayload): string {
+  const headers = buildMimeHeaders(payload);
+  return [...headers, "", payload.bodyText].join("\r\n");
 }
 
 /**
@@ -345,6 +353,14 @@ export class MicrosoftGraphEmailProvider implements EmailProviderAdapter {
         toRecipients: [{ emailAddress: { address: payload.toEmail } }],
         ...(payload.ccEmails && payload.ccEmails.length > 0
           ? { ccRecipients: payload.ccEmails.map((addr) => ({ emailAddress: { address: addr } })) }
+          : {}),
+        ...(payload.unsubscribeUrl
+          ? {
+              internetMessageHeaders: [
+                { name: "List-Unsubscribe", value: `<${payload.unsubscribeUrl}>` },
+                { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" },
+              ],
+            }
           : {}),
       },
       saveToSentItems: true,

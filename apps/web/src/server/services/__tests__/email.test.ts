@@ -5,8 +5,12 @@ import { AuthorizationError, type AuthContext } from "@/server/security/rbac";
 import { emailComposeSchema, hasHeaderInjection } from "@/server/validation/email";
 
 const {
+  mockCompanyFindUnique,
   mockSuppressionFindUnique,
+  mockSuppressionCreate,
   mockLeadFindFirst,
+  mockLeadFindMany,
+  mockLeadUpdateMany,
   mockTemplateFindFirst,
   mockCommFindFirst,
   mockCommCreate,
@@ -15,12 +19,17 @@ const {
   mockConvFindUnique,
   mockConvCreate,
   mockConvUpdate,
+  mockConvUpdateMany,
   mockAutoCreate,
   mockAuditCreate,
   mockActivityCreate,
 } = vi.hoisted(() => ({
+  mockCompanyFindUnique: vi.fn(),
   mockSuppressionFindUnique: vi.fn(),
+  mockSuppressionCreate: vi.fn(),
   mockLeadFindFirst: vi.fn(),
+  mockLeadFindMany: vi.fn(),
+  mockLeadUpdateMany: vi.fn(),
   mockTemplateFindFirst: vi.fn(),
   mockCommFindFirst: vi.fn(),
   mockCommCreate: vi.fn(),
@@ -29,6 +38,7 @@ const {
   mockConvFindUnique: vi.fn(),
   mockConvCreate: vi.fn(),
   mockConvUpdate: vi.fn(),
+  mockConvUpdateMany: vi.fn(),
   mockAutoCreate: vi.fn(),
   mockAuditCreate: vi.fn(),
   mockActivityCreate: vi.fn(),
@@ -38,11 +48,17 @@ vi.mock("@/server/db/prisma", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/db/prisma")>();
   const mockTx = {
     $executeRaw: vi.fn(),
+    company: {
+      findUnique: mockCompanyFindUnique,
+    },
     emailSuppression: {
       findUnique: mockSuppressionFindUnique,
+      create: mockSuppressionCreate,
     },
     lead: {
       findFirst: mockLeadFindFirst,
+      findMany: mockLeadFindMany,
+      updateMany: mockLeadUpdateMany,
     },
     customer: {
       findFirst: vi.fn().mockResolvedValue(null),
@@ -62,6 +78,7 @@ vi.mock("@/server/db/prisma", async (importOriginal) => {
       findUnique: mockConvFindUnique,
       create: mockConvCreate,
       update: mockConvUpdate,
+      updateMany: mockConvUpdateMany,
     },
     automationEvent: {
       create: mockAutoCreate,
@@ -89,11 +106,14 @@ vi.mock("@/server/db/prisma", async (importOriginal) => {
   };
 });
 
+import { buildMimeHeaders } from "@/server/email/provider";
 import {
   approveAndSendEmail,
   composeOrSaveEmail,
   createEmailCampaign,
   createSignedUnsubscribeToken,
+  previewUnsubscribeToken,
+  processSignedUnsubscribeToken,
   renderEmailTemplateString,
   retryFailedEmail,
   saveEmailConfig,
@@ -287,5 +307,89 @@ describe("Email Consent, Draft Approval Gate, Retry Limits & RBAC", () => {
         leadStatuses: [],
       })
     ).rejects.toBeInstanceOf(AuthorizationError);
+  });
+});
+
+describe("Two-Step Email Unsubscribe Security & RFC 8058 Headers", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("emits RFC 8058 List-Unsubscribe and List-Unsubscribe-Post headers", () => {
+    const headers = buildMimeHeaders({
+      fromEmail: "advisory@prime.test",
+      fromName: "Prime Realty",
+      toEmail: "buyer@example.com",
+      subject: "Property Match",
+      bodyText: "Details inside.",
+      unsubscribeUrl: "https://app.example.com/api/v1/email/unsubscribe?token=abc.123",
+    });
+
+    expect(headers).toContain("List-Unsubscribe: <https://app.example.com/api/v1/email/unsubscribe?token=abc.123>");
+    expect(headers).toContain("List-Unsubscribe-Post: List-Unsubscribe=One-Click");
+  });
+
+  it("does not mutate database on GET preview and processes POST idempotently", async () => {
+    const token = createSignedUnsubscribeToken(ownerCtx.companyId!, "buyer@example.com");
+
+    mockCompanyFindUnique.mockResolvedValue({ id: ownerCtx.companyId, name: "Prime Realty" });
+    mockSuppressionFindUnique.mockResolvedValueOnce(null);
+    mockLeadFindFirst.mockResolvedValueOnce({ id: "lead-optin-1" });
+
+    const preview = await previewUnsubscribeToken(token);
+    expect(preview).toEqual({
+      valid: true,
+      email: "buyer@example.com",
+      companyName: "Prime Realty",
+      alreadyUnsubscribed: false,
+    });
+    expect(mockSuppressionCreate).not.toHaveBeenCalled();
+    expect(mockLeadUpdateMany).not.toHaveBeenCalled();
+    expect(mockActivityCreate).not.toHaveBeenCalled();
+    expect(mockAuditCreate).not.toHaveBeenCalled();
+
+    // First POST transitions state and writes activity + audit
+    mockSuppressionFindUnique.mockResolvedValueOnce(null);
+    mockLeadFindMany.mockResolvedValueOnce([
+      { id: "lead-optin-1", emailOptIn: true, emailUnsubscribedAt: null },
+    ]);
+
+    const firstPost = await processSignedUnsubscribeToken(token, "127.0.0.1", "one_click_post");
+    expect(firstPost).toEqual({
+      unsubscribed: true,
+      alreadyUnsubscribed: false,
+      email: "buyer@example.com",
+      companyName: "Prime Realty",
+    });
+    expect(mockSuppressionCreate).toHaveBeenCalledTimes(1);
+    expect(mockLeadUpdateMany).toHaveBeenCalledTimes(1);
+    expect(mockActivityCreate).toHaveBeenCalledTimes(1);
+    expect(mockAuditCreate).toHaveBeenCalledTimes(1);
+
+    // Repeated POST is safely idempotent without duplicating activities/audits
+    mockSuppressionFindUnique.mockResolvedValueOnce({ id: "sup-existing" });
+    mockLeadFindMany.mockResolvedValueOnce([
+      { id: "lead-optin-1", emailOptIn: false, emailUnsubscribedAt: new Date() },
+    ]);
+
+    const secondPost = await processSignedUnsubscribeToken(token, "127.0.0.1", "one_click_post");
+    expect(secondPost.alreadyUnsubscribed).toBe(true);
+    expect(mockSuppressionCreate).toHaveBeenCalledTimes(1);
+    expect(mockActivityCreate).toHaveBeenCalledTimes(1);
+    expect(mockAuditCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects invalid or tampered tokens in preview and POST", async () => {
+    const valid = createSignedUnsubscribeToken(ownerCtx.companyId!, "buyer@example.com");
+    const tampered = valid.slice(0, -4) + "0000";
+
+    await expect(previewUnsubscribeToken("bad.token")).rejects.toMatchObject({
+      code: "INVALID_UNSUBSCRIBE_TOKEN",
+      statusCode: 400,
+    });
+    await expect(processSignedUnsubscribeToken(tampered)).rejects.toMatchObject({
+      code: "INVALID_UNSUBSCRIBE_TOKEN",
+      statusCode: 400,
+    });
   });
 });
