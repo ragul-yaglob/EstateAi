@@ -140,10 +140,10 @@ export function AppShell({ user, permissions, children }: AppShellProps) {
         <div className="rounded border border-slate-800 bg-slate-950/50 px-3 py-2.5">
           <div className="flex items-center gap-2 text-[11px] font-medium text-slate-300">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-            <span>Stage 5: Email Automation</span>
+            <span>Stage 6: AI Voice Automation</span>
           </div>
           <p className="mt-1 text-[11px] text-slate-400">
-            Inbox, LangGraph drafts, templates, campaigns, and CRM sync.
+            EN/TA voice agent, consent/DND controls, simulator, and CRM sync.
           </p>
         </div>
       </div>

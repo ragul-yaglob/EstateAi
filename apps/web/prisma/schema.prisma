@@ -127,11 +127,17 @@ enum LeadActivityType {
   EMAIL_UNSUBSCRIBE
   EMAIL_RESUBSCRIBE
   EMAIL_BOUNCED
+  VOICE_CONSENT_GRANTED
+  VOICE_OPT_OUT
+  VOICE_CALL_COMPLETED
+  VOICE_CALL_MISSED
+  CALLBACK_REQUESTED
 }
 
 enum CommunicationChannel {
   WHATSAPP
   EMAIL
+  VOICE
 }
 
 enum MessageDirection {
@@ -213,10 +219,47 @@ enum WebhookEventStatus {
 
 enum VoiceCallStatus {
   INITIATED
+  IN_PROGRESS
   ANSWERED
+  COMPLETED
   NO_ANSWER
   BUSY
+  CANCELLED
   FAILED
+}
+
+enum VoiceCallDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum VoiceLanguage {
+  EN
+  TA
+  BILINGUAL
+}
+
+enum VoiceHandoverStatus {
+  NONE
+  REQUESTED
+  CALLBACK_SCHEDULED
+  TRANSFERRED
+  COMPLETED
+  FAILED
+}
+
+enum VoiceDndScope {
+  TENANT_OPT_OUT
+  TENANT_DND
+  GLOBAL_DND
+  COMPLAINT
+  MANUAL
+}
+
+enum VoiceTurnSpeaker {
+  CUSTOMER
+  AI_AGENT
+  SYSTEM
 }
 
 enum IntegrationChannel {
@@ -261,6 +304,9 @@ model Company {
   webhookEvents         WebhookEvent[]
   communicationLogs     CommunicationLog[]
   voiceCallLogs         VoiceCallLog[]
+  voiceAgentConfig      VoiceAgentConfig?
+  voiceCallTurns        VoiceCallTurn[]
+  voiceOptOuts          VoiceOptOut[]
   integrations          Integration[]
 
   @@map("companies")
@@ -285,8 +331,12 @@ model User {
   assignedFollowUps     FollowUp[]     @relation("AssignedFollowUps")
   leadActivities        LeadActivity[]     @relation("LeadActivityActor")
   assignedConversations Conversation[]     @relation("AssignedConversations")
-  createdEmailCampaigns EmailCampaign[]    @relation("CampaignCreator")
-  approvedEmails        CommunicationLog[] @relation("EmailApprover")
+  createdEmailCampaigns  EmailCampaign[]    @relation("CampaignCreator")
+  approvedEmails         CommunicationLog[] @relation("EmailApprover")
+  assignedVoiceCalls     VoiceCallLog[]     @relation("AssignedVoiceCalls")
+  voiceConsentsRecorded  Lead[]             @relation("VoiceConsentRecorder")
+  addedGlobalDnds        GlobalVoiceDnd[]   @relation("GlobalDndActor")
+  updatedPlatformVoice   PlatformVoiceControl[] @relation("PlatformVoiceActor")
 
   @@index([companyId, role, status], map: "idx_users_company_role_status")
   @@map("users")
@@ -371,6 +421,7 @@ model Customer {
   followUps      FollowUp[]
   leadActivities LeadActivity[]
   conversations  Conversation[]
+  voiceCallLogs  VoiceCallLog[]
 
   @@index([companyId, createdAt(sort: Desc)], map: "idx_customers_company_created")
   @@index([companyId, email], map: "idx_customers_company_email")
@@ -417,25 +468,32 @@ model Lead {
   preferredLocation     String?       @map("preferred_location") @db.VarChar(160)
   preferredPropertyType PropertyType? @map("preferred_property_type")
   preferredBhk          Int?          @map("preferred_bhk")
-  purchaseTimeline      String?       @map("purchase_timeline") @db.VarChar(80)
-  whatsappOptIn         Boolean       @default(true) @map("whatsapp_opt_in")
-  whatsappOptedOutAt    DateTime?     @map("whatsapp_opted_out_at") @db.Timestamptz(6)
-  emailOptIn            Boolean       @default(true) @map("email_opt_in")
-  emailUnsubscribedAt   DateTime?     @map("email_unsubscribed_at") @db.Timestamptz(6)
-  nextAction            String?       @map("next_action") @db.VarChar(240)
-  nextFollowUpAt        DateTime?     @map("next_follow_up_at") @db.Timestamptz(6)
-  notes                 String?
-  archivedAt            DateTime?     @map("archived_at") @db.Timestamptz(6)
-  qualifiedAt           DateTime?     @map("qualified_at") @db.Timestamptz(6)
-  convertedAt           DateTime?     @map("converted_at") @db.Timestamptz(6)
-  lostAt                DateTime?     @map("lost_at") @db.Timestamptz(6)
-  createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  purchaseTimeline             String?   @map("purchase_timeline") @db.VarChar(80)
+  whatsappOptIn                Boolean   @default(true) @map("whatsapp_opt_in")
+  whatsappOptedOutAt           DateTime? @map("whatsapp_opted_out_at") @db.Timestamptz(6)
+  emailOptIn                   Boolean   @default(true) @map("email_opt_in")
+  emailUnsubscribedAt          DateTime? @map("email_unsubscribed_at") @db.Timestamptz(6)
+  voiceOptIn                   Boolean   @default(false) @map("voice_opt_in")
+  voiceConsentSource           String?   @map("voice_consent_source") @db.VarChar(120)
+  voiceConsentEvidence         String?   @map("voice_consent_evidence") @db.VarChar(500)
+  voiceConsentRecordedAt       DateTime? @map("voice_consent_recorded_at") @db.Timestamptz(6)
+  voiceConsentRecordedByUserId String?   @map("voice_consent_recorded_by_user_id") @db.Uuid
+  voiceOptedOutAt              DateTime? @map("voice_opted_out_at") @db.Timestamptz(6)
+  nextAction                   String?   @map("next_action") @db.VarChar(240)
+  nextFollowUpAt               DateTime? @map("next_follow_up_at") @db.Timestamptz(6)
+  notes                        String?
+  archivedAt                   DateTime? @map("archived_at") @db.Timestamptz(6)
+  qualifiedAt                  DateTime? @map("qualified_at") @db.Timestamptz(6)
+  convertedAt                  DateTime? @map("converted_at") @db.Timestamptz(6)
+  lostAt                       DateTime? @map("lost_at") @db.Timestamptz(6)
+  createdAt                    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company            Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  assignedToUser     User?                  @relation("AssignedLeads", fields: [assignedToUserId], references: [id], onDelete: SetNull)
-  customer           Customer?              @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  interestedProperty Property?              @relation("PropertyLeads", fields: [interestedPropertyId], references: [id], onDelete: SetNull)
+  company                  Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assignedToUser           User?                  @relation("AssignedLeads", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  customer                 Customer?              @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  interestedProperty       Property?              @relation("PropertyLeads", fields: [interestedPropertyId], references: [id], onDelete: SetNull)
+  voiceConsentRecordedBy   User?                  @relation("VoiceConsentRecorder", fields: [voiceConsentRecordedByUserId], references: [id], onDelete: SetNull)
   followUps          FollowUp[]
   activities         LeadActivity[]
   propertyInterests  LeadPropertyInterest[]
@@ -712,19 +770,137 @@ model CommunicationLog {
 }
 
 model VoiceCallLog {
-  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId         String          @map("company_id") @db.Uuid
-  leadId            String?         @map("lead_id") @db.Uuid
-  status            VoiceCallStatus
-  durationSeconds   Int             @default(0) @map("duration_seconds")
-  qualifiedFromCall Boolean         @default(false) @map("qualified_from_call")
-  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                        String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId                 String              @map("company_id") @db.Uuid
+  leadId                    String?             @map("lead_id") @db.Uuid
+  customerId                String?             @map("customer_id") @db.Uuid
+  assignedToUserId          String?             @map("assigned_to_user_id") @db.Uuid
+  direction                 VoiceCallDirection  @default(OUTBOUND)
+  status                    VoiceCallStatus
+  providerCallId            String?             @map("provider_call_id") @db.VarChar(160)
+  providerMode              String              @default("SIMULATED") @map("provider_mode") @db.VarChar(40)
+  fromNumber                String?             @map("from_number") @db.VarChar(32)
+  toNumber                  String?             @map("to_number") @db.VarChar(32)
+  language                  VoiceLanguage       @default(EN)
+  activeLanguage            String              @default("en") @map("active_language") @db.VarChar(16)
+  durationSeconds           Int                 @default(0) @map("duration_seconds")
+  qualifiedFromCall         Boolean             @default(false) @map("qualified_from_call")
+  customerClaimedDataJson   Json                @default("{}") @map("customer_claimed_data_json")
+  verifiedCrmDataJson       Json                @default("{}") @map("verified_crm_data_json")
+  recommendedPropertyIdsJson Json               @default("[]") @map("recommended_property_ids_json")
+  aiSummary                 String?             @map("ai_summary")
+  handoverStatus            VoiceHandoverStatus @default(NONE) @map("handover_status")
+  handoverReason            String?             @map("handover_reason") @db.VarChar(240)
+  consentRecorded           Boolean             @default(false) @map("consent_recorded")
+  recordingConsentEvidence  String?             @map("recording_consent_evidence") @db.VarChar(300)
+  recordingStorageKey       String?             @map("recording_storage_key") @db.VarChar(255)
+  recordingRetentionUntil   DateTime?           @map("recording_retention_until") @db.Timestamptz(6)
+  errorMessage              String?             @map("error_message")
+  startedAt                 DateTime?           @map("started_at") @db.Timestamptz(6)
+  endedAt                   DateTime?           @map("ended_at") @db.Timestamptz(6)
+  createdAt                 DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  lead    Lead?   @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  company        Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead           Lead?           @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  customer       Customer?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  assignedToUser User?           @relation("AssignedVoiceCalls", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  turns          VoiceCallTurn[]
 
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_voice_calls_company_status")
+  @@index([companyId, direction, createdAt(sort: Desc)], map: "idx_voice_calls_company_direction")
+  @@index([companyId, assignedToUserId, createdAt(sort: Desc)], map: "idx_voice_calls_company_assignee")
+  @@index([companyId, providerCallId], map: "idx_voice_calls_company_provider_call")
   @@map("voice_call_logs")
+}
+
+model VoiceAgentConfig {
+  id                      String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId               String        @unique @map("company_id") @db.Uuid
+  agentName               String        @default("Priya Voice Assistant") @map("agent_name") @db.VarChar(100)
+  personality             String        @default("Professional, warm, concise real-estate advisor") @db.VarChar(240)
+  language                VoiceLanguage @default(BILINGUAL)
+  greetingEn              String        @map("greeting_en")
+  greetingTa              String        @map("greeting_ta")
+  instructions            String
+  businessInfo            String        @default("") @map("business_info")
+  workingHoursJson        Json          @default("{}") @map("working_hours_json")
+  callingScheduleJson     Json          @default("{}") @map("calling_schedule_json")
+  escalationRulesJson     Json          @default("{}") @map("escalation_rules_json")
+  maxCallDurationSec      Int           @default(300) @map("max_call_duration_sec")
+  dailyCallLimit          Int           @default(50) @map("daily_call_limit")
+  outboundCooldownMinutes Int           @default(180) @map("outbound_cooldown_minutes")
+  silenceMaxRetries       Int           @default(2) @map("silence_max_retries")
+  recordingEnabled        Boolean       @default(false) @map("recording_enabled")
+  recordingRetentionDays  Int           @default(30) @map("recording_retention_days")
+  createdAt               DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@map("voice_agent_configs")
+}
+
+model VoiceCallTurn {
+  id                         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId                  String           @map("company_id") @db.Uuid
+  callId                     String           @map("call_id") @db.Uuid
+  turnIndex                  Int              @map("turn_index")
+  speaker                    VoiceTurnSpeaker
+  language                   String           @default("en") @db.VarChar(16)
+  utteranceText              String           @map("utterance_text")
+  wasInterrupted             Boolean          @default(false) @map("was_interrupted")
+  wasSilenceTimeout          Boolean          @default(false) @map("was_silence_timeout")
+  customerClaimedSignalsJson Json             @default("{}") @map("customer_claimed_signals_json")
+  createdAt                  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  call    VoiceCallLog @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, callId, turnIndex], map: "idx_voice_turns_company_call_idx")
+  @@map("voice_call_turns")
+}
+
+model VoiceOptOut {
+  id        String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String        @map("company_id") @db.Uuid
+  phone     String        @db.VarChar(32)
+  reason    VoiceDndScope @default(TENANT_OPT_OUT)
+  source    String        @default("console") @db.VarChar(120)
+  evidence  String?       @db.VarChar(300)
+  leadId    String?       @map("lead_id") @db.Uuid
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, phone], map: "uq_voice_opt_outs_company_phone")
+  @@index([companyId, createdAt(sort: Desc)], map: "idx_voice_opt_outs_company_created")
+  @@map("voice_opt_outs")
+}
+
+model GlobalVoiceDnd {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  phone         String   @unique @db.VarChar(32)
+  reason        String   @default("GLOBAL_DND") @db.VarChar(120)
+  source        String   @default("platform_admin") @db.VarChar(120)
+  addedByUserId String?  @map("added_by_user_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  addedByUser User? @relation("GlobalDndActor", fields: [addedByUserId], references: [id], onDelete: SetNull)
+
+  @@map("global_voice_dnds")
+}
+
+model PlatformVoiceControl {
+  id                      String   @id @default("default") @db.VarChar(32)
+  outboundCallingDisabled Boolean  @default(false) @map("outbound_calling_disabled")
+  allVoiceCallingDisabled Boolean  @default(false) @map("all_voice_calling_disabled")
+  reason                  String?  @db.VarChar(300)
+  updatedByUserId         String?  @map("updated_by_user_id") @db.Uuid
+  updatedAt               DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  updatedByUser User? @relation("PlatformVoiceActor", fields: [updatedByUserId], references: [id], onDelete: SetNull)
+
+  @@map("platform_voice_controls")
 }
 
 model Integration {

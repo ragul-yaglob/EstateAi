@@ -66,7 +66,10 @@ export interface DashboardPayload {
       provider: string | null;
       callsInitiated: number;
       callsAnswered: number;
+      callsMissed: number;
       callsFailed: number;
+      inboundCalls: number;
+      outboundCalls: number;
       totalDurationSeconds: number;
       avgDurationSeconds: number;
       qualifiedFromCalls: number;
@@ -334,21 +337,28 @@ export async function getDashboardMetrics(
         Array<{
           calls_initiated: number;
           calls_answered: number;
+          calls_missed: number;
           calls_failed: number;
+          inbound_calls: number;
+          outbound_calls: number;
           total_duration_seconds: number;
           qualified_from_calls: number;
         }>
       >`
         SELECT
           COUNT(*)::int AS calls_initiated,
-          COUNT(*) FILTER (WHERE v.status = 'ANSWERED')::int AS calls_answered,
+          COUNT(*) FILTER (WHERE v.status IN ('ANSWERED', 'COMPLETED'))::int AS calls_answered,
+          COUNT(*) FILTER (WHERE v.status IN ('NO_ANSWER', 'BUSY'))::int AS calls_missed,
           COUNT(*) FILTER (WHERE v.status = 'FAILED')::int AS calls_failed,
+          COUNT(*) FILTER (WHERE v.direction = 'INBOUND')::int AS inbound_calls,
+          COUNT(*) FILTER (WHERE v.direction = 'OUTBOUND')::int AS outbound_calls,
           COALESCE(SUM(v.duration_seconds), 0)::int AS total_duration_seconds,
           COUNT(*) FILTER (WHERE v.qualified_from_call = true)::int AS qualified_from_calls
         FROM voice_call_logs v
         WHERE v.company_id = ${companyId}::uuid
           AND v.created_at >= ${range.start}
           AND v.created_at <= ${range.end}
+          ${scopedUserId ? Prisma.sql`AND v.assigned_to_user_id = ${scopedUserId}::uuid` : Prisma.empty}
       `,
 
       // 11. Sales Representative Performance
@@ -612,7 +622,10 @@ export async function getDashboardMetrics(
     const voiceAgg = voiceAggRows[0] ?? {
       calls_initiated: 0,
       calls_answered: 0,
+      calls_missed: 0,
       calls_failed: 0,
+      inbound_calls: 0,
+      outbound_calls: 0,
       total_duration_seconds: 0,
       qualified_from_calls: 0,
     };
@@ -701,7 +714,10 @@ export async function getDashboardMetrics(
           provider: voiceInteg?.provider ?? null,
           callsInitiated: voiceAgg.calls_initiated,
           callsAnswered: voiceAgg.calls_answered,
+          callsMissed: voiceAgg.calls_missed ?? 0,
           callsFailed: voiceAgg.calls_failed,
+          inboundCalls: voiceAgg.inbound_calls ?? 0,
+          outboundCalls: voiceAgg.outbound_calls ?? 0,
           totalDurationSeconds: voiceAgg.total_duration_seconds,
           avgDurationSeconds:
             voiceAgg.calls_answered > 0

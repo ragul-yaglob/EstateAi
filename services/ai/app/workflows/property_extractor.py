@@ -5,19 +5,29 @@ from app.core.config import get_settings
 
 
 def parse_indian_budget(text: str) -> tuple[float | None, float | None]:
-    """Extract numeric budgets from phrases like '80L', '1.2 Cr', '50 lakhs to 80 lakhs', or '9500000'."""
+    """Extract numeric budgets from English, Indian, or Tamil phrases (e.g. '1.5 Cr', '1.5 கோடி', '80L', '80 லட்சம்')."""
     lower = text.lower()
     amounts: list[float] = []
 
-    for match in re.finditer(r"(\d+(?:\.\d+)?)\s*(crore|crores|cr|lakh|lakhs|lac|lacs|l|k)\b", lower):
+    for match in re.finditer(
+        r"(\d+(?:\.\d+)?)\s*(crore|crores|cr|kodi|கோடி|lakh|lakhs|lac|lacs|latcham|லட்சம்|l|k)\b",
+        lower,
+    ):
         num = float(match.group(1))
         unit = match.group(2)
-        if unit in {"crore", "crores", "cr"}:
+        if unit in {"crore", "crores", "cr", "kodi", "கோடி"}:
             amounts.append(num * 10_000_000)
-        elif unit in {"lakh", "lakhs", "lac", "lacs", "l"}:
+        elif unit in {"lakh", "lakhs", "lac", "lacs", "latcham", "லட்சம்", "l"}:
             amounts.append(num * 100_000)
         elif unit == "k":
             amounts.append(num * 1_000)
+
+    # Also match Unicode Tamil words directly adjacent without ASCII word-boundary issues
+    if not amounts:
+        for match in re.finditer(r"(\d+(?:\.\d+)?)\s*(கோடி|லட்சம்)", text):
+            num = float(match.group(1))
+            unit = match.group(2)
+            amounts.append(num * (10_000_000 if unit == "கோடி" else 100_000))
 
     if not amounts:
         for match in re.finditer(r"\b(\d{6,10})\b", lower):
@@ -34,7 +44,7 @@ def parse_indian_budget(text: str) -> tuple[float | None, float | None]:
 
 
 def extract_bhk(text: str) -> int | None:
-    match = re.search(r"\b([1-9])\s*[-]?\s*bhk\b", text.lower())
+    match = re.search(r"([1-9])\s*[-]?\s*(?:bhk|பிஎச்கே|படுக்கை)", text.lower())
     if match:
         return int(match.group(1))
     return None
@@ -45,40 +55,54 @@ def extract_property_type(text: str) -> str | None:
     mapping = [
         ("penthouse", "PENTHOUSE"),
         ("villa", "VILLA"),
+        ("வில்லா", "VILLA"),
         ("plot", "PLOT"),
+        ("மனை", "PLOT"),
+        ("நிலம்", "PLOT"),
         ("commercial", "COMMERCIAL"),
         ("office", "COMMERCIAL"),
         ("shop", "COMMERCIAL"),
+        ("கடை", "COMMERCIAL"),
         ("studio", "STUDIO"),
         ("apartment", "APARTMENT"),
         ("flat", "APARTMENT"),
+        ("வீடு", "APARTMENT"),
     ]
     for kw, ptype in mapping:
-        if re.search(rf"\b{kw}\b", lower):
+        if kw.isascii():
+            if re.search(rf"\b{kw}\b", lower):
+                return ptype
+        elif kw in text:
             return ptype
     return None
 
 
 def extract_intent(text: str) -> str | None:
     lower = text.lower()
-    if re.search(r"\b(rent|lease|rental|tenant)\b", lower):
+    if re.search(r"\b(rent|lease|rental|tenant|vadagai)\b", lower) or "வாடகை" in text:
         return "RENT"
-    if re.search(r"\b(invest|investment|roi|yield)\b", lower):
+    if re.search(r"\b(invest|investment|roi|yield|mudalidu)\b", lower) or "முதலீடு" in text:
         return "INVEST"
-    if re.search(r"\b(buy|purchase|own|looking for a home)\b", lower):
+    if re.search(r"\b(buy|purchase|own|looking for a home|vaanga|vaanganum)\b", lower) or any(
+        w in text for w in ("வாங்க", "வாங்கணும்", "வாங்க வேண்டும்")
+    ):
         return "BUY"
     return None
 
 
 def extract_timeline(text: str) -> str | None:
     lower = text.lower()
-    if re.search(r"\b(immediate|immediately|this week|this month|asap|urgent)\b", lower):
+    if re.search(r"\b(immediate|immediately|this week|this month|asap|urgent)\b", lower) or any(
+        w in text for w in ("உடனடி", "இந்த மாதம்")
+    ):
         return "Immediate (0-1 month)"
-    if re.search(r"\b(1\s*-\s*3|next month|2 months|3 months|within 3 months)\b", lower):
+    if re.search(r"\b(1\s*-\s*3|next month|2 months|3 months|within 3 months)\b", lower) or any(
+        w in text for w in ("2 மாத", "3 மாத", "மூன்று மாத")
+    ):
         return "1-3 months"
-    if re.search(r"\b(3\s*-\s*6|6 months|half year)\b", lower):
+    if re.search(r"\b(3\s*-\s*6|6 months|half year)\b", lower) or "6 மாத" in text:
         return "3-6 months"
-    if re.search(r"\b(next year|12 months|6\+ months|later)\b", lower):
+    if re.search(r"\b(next year|12 months|6\+ months|later)\b", lower) or "அடுத்த வருடம்" in text:
         return "6+ months"
     return None
 
@@ -127,7 +151,7 @@ def extract_contact_name(text: str, fallback_name: str | None = None) -> str | N
         if 2 <= len(candidate) <= 80:
             return candidate
     intro_match = re.search(
-        r"\b(?:my name is|i am|this is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})",
+        r"(?i:\b(?:my name is|i am|this is))\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})",
         text,
     )
     if intro_match:
@@ -135,16 +159,36 @@ def extract_contact_name(text: str, fallback_name: str | None = None) -> str | N
     return fallback_name
 
 
+def detect_voice_language_switch(text: str, current_lang: str) -> str:
+    lower = text.lower()
+    if any(
+        phrase in lower
+        for phrase in ("speak in tamil", "tamil please", "switch to tamil", "talk in tamil")
+    ) or any(w in text for w in ("தமிழ்", "தமிழில்")):
+        return "ta"
+    if any(
+        phrase in lower
+        for phrase in ("speak in english", "english please", "switch to english", "talk in english")
+    ) or "ஆங்கிலம்" in text:
+        return "en"
+    # Auto-detect Tamil script characters if utterance contains Tamil Unicode block (\u0B80-\u0BFF)
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        return "ta"
+    return current_lang if current_lang in {"en", "ta"} else "en"
+
+
 def detect_escalation(text: str) -> tuple[bool, str | None]:
     lower = text.lower()
     handover_patterns = [
-        (r"\b(human|representative|salesperson|executive|call me|talk to someone|speak to)\b", "Customer requested human salesperson"),
+        (r"\b(human|representative|salesperson|executive|call me|talk to someone|speak to|agent)\b", "Customer requested human salesperson"),
         (r"\b(negotiate|discount|final price|best price|legal|rera|agreement|escrow|refund)\b", "Pricing negotiation, contract, or legal query"),
-        (r"\b(complaint|issue|angry|unhappy|stop bothering|escalate|manager)\b", "Customer escalation / service concern"),
+        (r"\b(complaint|issue|angry|unhappy|stop bothering|escalate|manager|do not call)\b", "Customer escalation or opt-out concern"),
     ]
     for pattern, reason in handover_patterns:
         if re.search(pattern, lower):
             return True, reason
+    if any(w in text for w in ("முகவர்", "நபர்", "பேச வேண்டும்", "தள்ளுபடி", "சட்டம்")):
+        return True, "Customer requested advisor assistance in Tamil"
     return False, None
 
 

@@ -97,7 +97,7 @@ describe("Dashboard Tenant Isolation, RBAC, and Honesty", () => {
       .mockResolvedValueOnce([]) // statusRows
       .mockResolvedValueOnce([]) // sourceRows
       .mockResolvedValueOnce([]) // commAggRows
-      .mockResolvedValueOnce([{ calls_initiated: 0, calls_answered: 0, calls_failed: 0, total_duration_seconds: 0, qualified_from_calls: 0 }]) // voiceAgg
+      .mockResolvedValueOnce([{ calls_initiated: 0, calls_answered: 0, calls_missed: 0, calls_failed: 0, inbound_calls: 0, outbound_calls: 0, total_duration_seconds: 0, qualified_from_calls: 0 }]) // voiceAgg
       .mockResolvedValueOnce([]) // salesPerf
       .mockResolvedValueOnce([{ due_today: 0, overdue: 0, upcoming: 0, completed: 0 }]) // followUpAgg
       .mockResolvedValueOnce([]) // followUpItems

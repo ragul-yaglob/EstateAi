@@ -567,15 +567,18 @@ export function DashboardView({
                     </dd>
                   </div>
                   <div className="flex justify-between py-2">
-                    <dt className="text-slate-600">Calls Answered</dt>
+                    <dt className="text-slate-600">Answered / Missed / Failed</dt>
                     <dd className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {data.automations.voice.callsAnswered}
+                      {data.automations.voice.callsAnswered} /{" "}
+                      {data.automations.voice.callsMissed ?? 0} /{" "}
+                      {data.automations.voice.callsFailed}
                     </dd>
                   </div>
                   <div className="flex justify-between py-2">
-                    <dt className="text-slate-600">Calls Failed</dt>
+                    <dt className="text-slate-600">Inbound / Outbound</dt>
                     <dd className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {data.automations.voice.callsFailed}
+                      {data.automations.voice.inboundCalls ?? 0} /{" "}
+                      {data.automations.voice.outboundCalls ?? 0}
                     </dd>
                   </div>
                   <div className="flex justify-between py-2">
