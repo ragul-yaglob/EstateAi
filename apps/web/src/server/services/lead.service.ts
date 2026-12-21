@@ -3,6 +3,7 @@ import { runInTenantTransaction } from "@/server/db/prisma";
 import { ServiceError } from "@/server/http/api-response";
 import { AuthContext, AuthorizationError } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
+import { emitAutomationEvent } from "@/server/workflows/events";
 import {
   assertAssigneeInCompany,
   assertPropertyInCompany,
@@ -262,6 +263,14 @@ export async function createLead(
       await tx.property.update({
         where: { id: input.interestedPropertyId },
         data: { enquiryCount: { increment: 1 } },
+      });
+      await emitAutomationEvent(tx, {
+        companyId: scope.companyId,
+        eventType: "property.interest_added",
+        aggregateType: "lead",
+        aggregateId: lead.id,
+        idempotencyKey: `propint:${lead.id}:${input.interestedPropertyId}`,
+        payload: { leadId: lead.id, propertyId: input.interestedPropertyId },
       });
     }
 
@@ -698,7 +707,9 @@ export async function linkLeadPropertyInterest(
       activityType: "PROPERTY_INTEREST_LINKED",
       summary: `Linked property interest: ${property.title}`,
       auditAction: "crm.lead_property_linked",
-      metadata: { propertyId: property.id, propertyTitle: property.title },
+      automationEventType: "property.interest_added",
+      automationIdempotencyKey: `propint:${lead.id}:${property.id}`,
+      metadata: { leadId: lead.id, propertyId: property.id, propertyTitle: property.title },
       ipAddress,
     });
 

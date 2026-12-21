@@ -23,19 +23,29 @@ export interface EmailSendPayload {
   htmlBody?: string | null;
   attachments?: EmailAttachmentMeta[];
   unsubscribeUrl?: string;
+  idempotencyKey?: string;
 }
 
 export interface EmailProviderSendResult {
   ok: boolean;
   providerMessageId?: string;
   status: "SENT" | "DELIVERED" | "FAILED";
+  uncertain?: boolean;
   errorMessage?: string;
+}
+
+export interface EmailReconcileResult {
+  resolved: boolean;
+  delivered: boolean;
+  providerMessageId?: string;
+  detail: string;
 }
 
 export interface EmailProviderAdapter {
   readonly mode: EmailProviderMode;
   sendEmail(payload: EmailSendPayload): Promise<EmailProviderSendResult>;
   testConnection(): Promise<{ ok: boolean; detail: string }>;
+  reconcileByIdempotencyKey?(idempotencyKey: string): Promise<EmailReconcileResult>;
 }
 
 export interface DecryptedEmailCredentials {
@@ -123,10 +133,21 @@ export class SimulatedEmailProvider implements EmailProviderAdapter {
     if (!payload.toEmail || !payload.subject || !payload.bodyText) {
       return { ok: false, status: "FAILED", errorMessage: "Missing recipient, subject, or body." };
     }
+    const suffix = payload.idempotencyKey
+      ? crypto.createHash("sha256").update(payload.idempotencyKey).digest("hex").slice(0, 16)
+      : crypto.randomBytes(10).toString("hex");
     return {
       ok: true,
-      providerMessageId: `msgid.sim_${crypto.randomBytes(10).toString("hex")}`,
+      providerMessageId: `msgid.sim_${suffix}`,
       status: "SENT",
+    };
+  }
+
+  async reconcileByIdempotencyKey(idempotencyKey: string): Promise<EmailReconcileResult> {
+    return {
+      resolved: true,
+      delivered: false,
+      detail: `Simulated email adapter verified key=${idempotencyKey} without ambiguous external delivery.`,
     };
   }
 

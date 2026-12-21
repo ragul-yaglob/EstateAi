@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     embedding_model_name: str = Field(
         default="sentence-transformers/all-MiniLM-L6-v2"
     )
+    web_app_url: str = Field(default="http://127.0.0.1:3000")
+    workflow_dispatch_timeout_seconds: float = Field(default=10.0)
 
 
 @lru_cache

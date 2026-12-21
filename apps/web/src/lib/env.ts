@@ -18,6 +18,7 @@ const serverEnvSchema = z.object({
     .default("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
   AI_SERVICE_URL: z.string().url().default("http://localhost:8000"),
   NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
+  REDIS_URL: z.string().default("redis://localhost:6380/0"),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

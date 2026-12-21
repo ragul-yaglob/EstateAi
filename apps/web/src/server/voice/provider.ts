@@ -17,12 +17,20 @@ export interface VoiceCallInitResult {
   ok: boolean;
   providerCallId?: string;
   status: "INITIATED" | "FAILED";
+  uncertain?: boolean;
   errorMessage?: string;
 }
 
 export interface VoiceTransferResult {
   supported: boolean;
   transferred: boolean;
+  detail: string;
+}
+
+export interface VoiceReconcileResult {
+  resolved: boolean;
+  initiated: boolean;
+  providerCallId?: string;
   detail: string;
 }
 
@@ -34,9 +42,11 @@ export interface VoiceProviderAdapter {
     toNumber: string;
     fromNumber?: string | null;
     language: string;
+    idempotencyKey?: string;
   }): Promise<VoiceCallInitResult>;
   transferCall(params: { providerCallId: string; targetAgentPhone?: string }): Promise<VoiceTransferResult>;
   testConnection(): Promise<{ ok: boolean; detail: string }>;
+  reconcileByIdempotencyKey?(idempotencyKey: string): Promise<VoiceReconcileResult>;
 }
 
 export function parseVoiceCredentials(credentialsEnc: string | null): DecryptedVoiceCredentials {
@@ -61,14 +71,26 @@ export class SimulatedVoiceProvider implements VoiceProviderAdapter {
     toNumber: string;
     fromNumber?: string | null;
     language: string;
+    idempotencyKey?: string;
   }): Promise<VoiceCallInitResult> {
     if (!params.toNumber) {
       return { ok: false, status: "FAILED", errorMessage: "Missing destination phone number." };
     }
+    const suffix = params.idempotencyKey
+      ? crypto.createHash("sha256").update(params.idempotencyKey).digest("hex").slice(0, 16)
+      : crypto.randomBytes(10).toString("hex");
     return {
       ok: true,
-      providerCallId: `vcall.sim_${crypto.randomBytes(10).toString("hex")}`,
+      providerCallId: `vcall.sim_${suffix}`,
       status: "INITIATED",
+    };
+  }
+
+  async reconcileByIdempotencyKey(idempotencyKey: string): Promise<VoiceReconcileResult> {
+    return {
+      resolved: true,
+      initiated: false,
+      detail: `Simulated voice adapter verified key=${idempotencyKey} cleanly.`,
     };
   }
 

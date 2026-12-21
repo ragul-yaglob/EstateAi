@@ -9,6 +9,7 @@ import {
   requirePermission,
 } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
+import { emitAutomationEvent } from "@/server/workflows/events";
 import { normalizePhone, resolveCrmScope } from "@/server/services/crm-helpers";
 import { resolveDateRange } from "@/server/validation/dashboard";
 import {
@@ -1509,6 +1510,34 @@ export async function processVoiceTurn(
             summary: aiResult.call_summary.slice(0, 295),
           },
         });
+        await emitAutomationEvent(tx, {
+          companyId: scope.companyId,
+          eventType: nextStatus === "NO_ANSWER" ? "voice.call_missed" : "voice.call_completed",
+          aggregateType: "lead",
+          aggregateId: pre.call.leadId,
+          idempotencyKey: `voice:end:${pre.call.id}`,
+          payload: {
+            leadId: pre.call.leadId,
+            callId: pre.call.id,
+            status: nextStatus,
+            qualifiedFromCall: pre.call.qualifiedFromCall || aiResult.qualified_from_call,
+          },
+        });
+      }
+
+      if (aiResult.escalate_to_human) {
+        await emitAutomationEvent(tx, {
+          companyId: scope.companyId,
+          eventType: "voice.handover_requested",
+          aggregateType: "lead",
+          aggregateId: pre.call.leadId,
+          idempotencyKey: `voice:handover:${pre.call.id}:t${baseIndex}`,
+          payload: {
+            leadId: pre.call.leadId,
+            callId: pre.call.id,
+            reason: aiResult.handover_reason,
+          },
+        });
       }
     }
 
@@ -1603,6 +1632,19 @@ export async function requestVoiceHandover(
           actorUserId: ctx.userId,
           activityType: "CALLBACK_REQUESTED",
           summary: `Voice handover (${nextHandoverStatus}): ${input.reason}`,
+        },
+      });
+      await emitAutomationEvent(tx, {
+        companyId: scope.companyId,
+        eventType: "voice.handover_requested",
+        aggregateType: "lead",
+        aggregateId: call.leadId,
+        idempotencyKey: `voice:handover:manual:${call.id}:${nextHandoverStatus}`,
+        payload: {
+          leadId: call.leadId,
+          callId: call.id,
+          handoverStatus: nextHandoverStatus,
+          reason: input.reason,
         },
       });
     }

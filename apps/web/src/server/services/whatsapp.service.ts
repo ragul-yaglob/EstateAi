@@ -10,6 +10,7 @@ import {
   requirePermission,
 } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
+import { emitAutomationEvent } from "@/server/workflows/events";
 import {
   assertAssigneeInCompany,
   normalizePhone,
@@ -1195,16 +1196,16 @@ export async function processNormalizedWhatsAppEvents(params: {
         },
       });
 
-      await tx.automationEvent.create({
-        data: {
+      if (!isOptOut) {
+        await emitAutomationEvent(tx, {
           companyId,
           eventType: "whatsapp.message_received",
           aggregateType: "conversation",
           aggregateId: conv.id,
-          payloadJson: { leadId: lead.id, isOptOut, isOptIn },
-          status: "COMPLETED",
-        },
-      });
+          idempotencyKey: `wa:in:${msg.externalMessageId}`,
+          payload: { leadId: lead.id, conversationId: conv.id, isOptOut, isOptIn },
+        });
+      }
 
       const shouldRunAi =
         !isOptOut &&

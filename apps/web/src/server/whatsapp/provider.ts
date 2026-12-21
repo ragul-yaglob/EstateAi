@@ -5,19 +5,29 @@ export interface ProviderSendResult {
   ok: boolean;
   providerMessageId?: string;
   status: "SENT" | "DELIVERED" | "FAILED";
+  uncertain?: boolean;
   errorMessage?: string;
+}
+
+export interface WhatsAppReconcileResult {
+  resolved: boolean;
+  delivered: boolean;
+  providerMessageId?: string;
+  detail: string;
 }
 
 export interface WhatsAppProviderAdapter {
   readonly mode: "SIMULATED" | "CLOUD_API";
-  sendTextMessage(params: { to: string; body: string }): Promise<ProviderSendResult>;
+  sendTextMessage(params: { to: string; body: string; idempotencyKey?: string }): Promise<ProviderSendResult>;
   sendTemplateMessage(params: {
     to: string;
     templateName: string;
     language: string;
     renderedBody: string;
     variables?: string[];
+    idempotencyKey?: string;
   }): Promise<ProviderSendResult>;
+  reconcileByIdempotencyKey?(idempotencyKey: string): Promise<WhatsAppReconcileResult>;
 }
 
 export interface DecryptedWhatsAppCredentials {
@@ -39,13 +49,16 @@ export function parseIntegrationCredentials(credentialsEnc: string | null): Decr
 export class SimulatedWhatsAppProvider implements WhatsAppProviderAdapter {
   public readonly mode = "SIMULATED" as const;
 
-  async sendTextMessage(params: { to: string; body: string }): Promise<ProviderSendResult> {
+  async sendTextMessage(params: { to: string; body: string; idempotencyKey?: string }): Promise<ProviderSendResult> {
     if (!params.to || !params.body) {
       return { ok: false, status: "FAILED", errorMessage: "Missing recipient or message body." };
     }
+    const suffix = params.idempotencyKey
+      ? crypto.createHash("sha256").update(params.idempotencyKey).digest("hex").slice(0, 16)
+      : crypto.randomBytes(10).toString("hex");
     return {
       ok: true,
-      providerMessageId: `wamid.sim_${crypto.randomBytes(10).toString("hex")}`,
+      providerMessageId: `wamid.sim_${suffix}`,
       status: "SENT",
     };
   }
@@ -55,14 +68,26 @@ export class SimulatedWhatsAppProvider implements WhatsAppProviderAdapter {
     templateName: string;
     language: string;
     renderedBody: string;
+    idempotencyKey?: string;
   }): Promise<ProviderSendResult> {
     if (!params.to || !params.templateName) {
       return { ok: false, status: "FAILED", errorMessage: "Missing recipient or template name." };
     }
+    const suffix = params.idempotencyKey
+      ? crypto.createHash("sha256").update(params.idempotencyKey).digest("hex").slice(0, 16)
+      : crypto.randomBytes(10).toString("hex");
     return {
       ok: true,
-      providerMessageId: `wamid.sim_tpl_${crypto.randomBytes(10).toString("hex")}`,
+      providerMessageId: `wamid.sim_tpl_${suffix}`,
       status: "SENT",
+    };
+  }
+
+  async reconcileByIdempotencyKey(idempotencyKey: string): Promise<WhatsAppReconcileResult> {
+    return {
+      resolved: true,
+      delivered: false,
+      detail: `Simulated WhatsApp adapter verified key=${idempotencyKey} is safe for controlled reconciliation.`,
     };
   }
 }

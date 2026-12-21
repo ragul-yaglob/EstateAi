@@ -7,6 +7,7 @@ import {
   hasPermission,
 } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
+import { emitAutomationEvent } from "@/server/workflows/events";
 
 export interface CrmScope {
   companyId: string;
@@ -127,6 +128,7 @@ export async function recordLeadActivityAndAudit(
     auditAction: string;
     metadata?: Record<string, unknown>;
     automationEventType?: string;
+    automationIdempotencyKey?: string | null;
     ipAddress?: string | null;
   }
 ): Promise<void> {
@@ -143,15 +145,13 @@ export async function recordLeadActivityAndAudit(
   });
 
   if (params.automationEventType) {
-    await tx.automationEvent.create({
-      data: {
-        companyId: params.companyId,
-        eventType: params.automationEventType,
-        aggregateType: "lead",
-        aggregateId: params.leadId,
-        payloadJson: (params.metadata ?? {}) as Prisma.InputJsonValue,
-        status: "PENDING",
-      },
+    await emitAutomationEvent(tx, {
+      companyId: params.companyId,
+      eventType: params.automationEventType,
+      aggregateType: "lead",
+      aggregateId: params.leadId,
+      payload: params.metadata ?? {},
+      idempotencyKey: params.automationIdempotencyKey ?? null,
     });
   }
 

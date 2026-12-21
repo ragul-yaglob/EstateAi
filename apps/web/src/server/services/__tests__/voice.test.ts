@@ -82,6 +82,9 @@ vi.mock("@/server/db/prisma", async (importOriginal) => {
     leadActivity: {
       create: mockLeadActivityCreate,
     },
+    automationEvent: {
+      create: vi.fn(),
+    },
     auditLog: {
       create: mockAuditCreate,
     },

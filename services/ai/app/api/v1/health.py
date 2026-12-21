@@ -18,11 +18,15 @@ async def readiness() -> dict[str, object]:
     ollama_status = await OllamaClient().check_availability()
 
     redis_status: dict[str, object]
+    worker_status: dict[str, object] = {"status": "OFFLINE"}
     try:
         client = aioredis.from_url(settings.redis_url, socket_connect_timeout=1.5)
         await client.ping()
+        hb_raw = await client.get("estateai:workflow_worker:heartbeat")
         await client.aclose()
         redis_status = {"reachable": True, "status": "ok"}
+        if hb_raw:
+            worker_status = {"status": "REPORTED", "heartbeatPresent": True}
     except Exception as exc:
         redis_status = {"reachable": False, "status": "offline", "detail": str(exc)}
 
@@ -37,6 +41,7 @@ async def readiness() -> dict[str, object]:
         "dependencies": {
             "ollama": ollama_status,
             "redis": redis_status,
+            "workflow_worker": worker_status,
         },
     }
 

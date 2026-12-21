@@ -187,6 +187,8 @@ export async function createFollowUp(
       activityType: "FOLLOW_UP_CREATED",
       summary: `Scheduled ${input.followUpType} follow-up: ${input.title}`,
       auditAction: "crm.follow_up_created",
+      automationEventType: "follow_up.created",
+      automationIdempotencyKey: `fu:created:${followUp.id}`,
       metadata: { followUpId: followUp.id, dueAt: dueAt.toISOString(), type: input.followUpType },
       ipAddress,
     });

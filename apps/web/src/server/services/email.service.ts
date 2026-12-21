@@ -11,6 +11,7 @@ import {
   requirePermission,
 } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
+import { emitAutomationEvent } from "@/server/workflows/events";
 import { resolveCrmScope } from "@/server/services/crm-helpers";
 import {
   ApproveEmailDraftInput,
@@ -2000,6 +2001,18 @@ export async function processNormalizedEmailEvents(params: {
             where: { id: log.id },
             data: { status: "OPENED", openedAt: now },
           });
+          await emitAutomationEvent(tx, {
+            companyId,
+            eventType: "email.opened",
+            aggregateType: "conversation",
+            aggregateId: log.conversationId ?? log.id,
+            idempotencyKey: `em:open:${dedupId}`,
+            payload: {
+              leadId: log.leadId,
+              conversationId: log.conversationId,
+              communicationLogId: log.id,
+            },
+          });
         } else if (evt.status === "clicked" && telemetryEnabled) {
           await tx.communicationLog.update({
             where: { id: log.id },
@@ -2162,6 +2175,19 @@ export async function processNormalizedEmailEvents(params: {
           lastMessageAt: now,
           lastMessagePreview: `${evt.subject}: ${evt.bodyText}`.slice(0, 240),
           subject: evt.subject.slice(0, 240),
+        },
+      });
+
+      await emitAutomationEvent(tx, {
+        companyId,
+        eventType: "email.replied",
+        aggregateType: "conversation",
+        aggregateId: conversation.id,
+        idempotencyKey: `em:replied:${dedupId}`,
+        payload: {
+          leadId: lead.id,
+          conversationId: conversation.id,
+          messageId: inboundLog.id,
         },
       });
 
