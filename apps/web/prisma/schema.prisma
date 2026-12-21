@@ -385,6 +385,49 @@ enum AiLeadTemperature {
   COLD
 }
 
+enum AiEmbeddingScope {
+  PROPERTY
+  KNOWLEDGE_CHUNK
+}
+
+enum AiEmbeddingIndexStatus {
+  BUILDING
+  READY
+  ACTIVE
+  RETIRED
+  FAILED
+}
+
+enum AiMlModelFamily {
+  LIGHTGBM_TEXT_V1
+  SKLEARN_LINEAR_JSON_V1
+  FORECAST_BASELINE_V1
+}
+
+enum AiMlModelStatus {
+  TRAINING
+  CANDIDATE
+  INSUFFICIENT_DATA
+  REJECTED
+  ACTIVE
+  ROLLED_BACK
+  FAILED
+}
+
+enum AiPredictionPriority {
+  IMMEDIATE_ATTENTION
+  HIGH
+  MEDIUM
+  LOW
+  INSUFFICIENT_DATA
+}
+
+enum AiPredictionCalibration {
+  INSUFFICIENT_DATA
+  PRELIMINARY
+  VALIDATED
+}
+
 model Company {
   id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name         String        @db.VarChar(160)
@@ -431,8 +474,15 @@ model Company {
   aiCheckpoints         AiConversationCheckpoint[]
   aiLeadMemories        AiLeadMemory[]
   aiAgentRuns           AiAgentRun[]
-  aiAgentToolCalls      AiAgentToolCall[]
-  aiLeadScores          AiLeadScore[]
+  aiAgentToolCalls          AiAgentToolCall[]
+  aiLeadScores              AiLeadScore[]
+  aiEmbeddingVersions       AiEmbeddingVersion[]
+  aiPropertyEmbeddings      AiPropertyEmbedding[]
+  aiKnowledgeChunkEmbeddings AiKnowledgeChunkEmbedding[]
+  aiLeadFeatureSnapshots    AiLeadFeatureSnapshot[]
+  aiModelVersions           AiModelVersion[]
+  aiLeadPredictions         AiLeadPrediction[]
+  aiSalesForecasts          AiSalesForecast[]
 
   @@map("companies")
 }
@@ -587,7 +637,9 @@ model Property {
   interestedLeads    Lead[]                 @relation("PropertyLeads")
   leadInterests      LeadPropertyInterest[]
   knowledgeDocuments AiKnowledgeDocument[]
+  propertyEmbeddings AiPropertyEmbedding[]
 
+  @@unique([companyId, id], map: "uq_properties_company_id")
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_properties_company_status")
   @@map("properties")
 }
@@ -648,7 +700,10 @@ model Lead {
   aiMemories         AiLeadMemory[]
   aiAgentRuns        AiAgentRun[]
   aiLeadScores       AiLeadScore[]
+  mlFeatureSnapshots AiLeadFeatureSnapshot[]
+  mlPredictions      AiLeadPrediction[]
 
+  @@unique([companyId, id], map: "uq_leads_company_id")
   @@index([companyId, createdAt(sort: Desc)], map: "idx_leads_company_created")
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_leads_company_status")
   @@index([companyId, source, createdAt(sort: Desc)], map: "idx_leads_company_source")
@@ -1336,22 +1391,29 @@ model AiKnowledgeDocument {
 }
 
 model AiKnowledgeChunk {
-  id           String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  companyId    String                       @map("company_id") @db.Uuid
-  documentId   String                       @map("document_id") @db.Uuid
-  chunkIndex   Int                          @map("chunk_index")
-  chunkText    String                       @map("chunk_text")
-  tokenCount   Int                          @default(0) @map("token_count")
-  metadataJson Json                         @default("{}") @map("metadata_json")
-  searchVector Unsupported("tsvector")?     @map("search_vector")
-  embedding    Unsupported("vector(384)")?
-  createdAt    DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                   String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId            String                       @map("company_id") @db.Uuid
+  documentId           String                       @map("document_id") @db.Uuid
+  chunkIndex           Int                          @map("chunk_index")
+  chunkText            String                       @map("chunk_text")
+  tokenCount           Int                          @default(0) @map("token_count")
+  metadataJson         Json                         @default("{}") @map("metadata_json")
+  searchVector         Unsupported("tsvector")?     @map("search_vector")
+  embedding            Unsupported("vector(384)")?
+  embeddingModel       String?                      @map("embedding_model") @db.VarChar(120)
+  embeddingVersion     String?                      @map("embedding_version") @db.VarChar(64)
+  embeddingContentHash String?                      @map("embedding_content_hash") @db.VarChar(64)
+  embeddedAt           DateTime?                    @map("embedded_at") @db.Timestamptz(6)
+  createdAt            DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  company  Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  document AiKnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  company             Company                     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  document            AiKnowledgeDocument         @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  versionedEmbeddings AiKnowledgeChunkEmbedding[]
 
+  @@unique([companyId, id], map: "uq_ai_knowledge_chunks_company_id")
   @@unique([companyId, documentId, chunkIndex], map: "uq_ai_knowledge_chunks_doc_idx")
   @@index([companyId, documentId], map: "idx_ai_knowledge_chunks_company_doc")
+  @@index([companyId, embeddingVersion], map: "idx_ai_knowledge_chunks_embed_ver")
   @@map("ai_knowledge_chunks")
 }
 
@@ -1479,4 +1541,213 @@ model AiLeadScore {
   @@index([companyId, leadId, scoredAt(sort: Desc)], map: "idx_ai_lead_scores_company_lead")
   @@index([companyId, totalScore(sort: Desc)], map: "idx_ai_lead_scores_company_score")
   @@map("ai_lead_scores")
+}
+
+model AiEmbeddingVersion {
+  id             String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String                 @map("company_id") @db.Uuid
+  scope          AiEmbeddingScope
+  modelName      String                 @map("model_name") @db.VarChar(120)
+  versionTag     String                 @map("version_tag") @db.VarChar(64)
+  dimension      Int                    @default(384)
+  status         AiEmbeddingIndexStatus @default(BUILDING)
+  isActive       Boolean                @default(false) @map("is_active")
+  expectedCount  Int                    @default(0) @map("expected_count")
+  completedCount Int                    @default(0) @map("completed_count")
+  failedCount    Int                    @default(0) @map("failed_count")
+  lastError      String?                @map("last_error") @db.VarChar(500)
+  activatedAt    DateTime?              @map("activated_at") @db.Timestamptz(6)
+  retiredAt      DateTime?              @map("retired_at") @db.Timestamptz(6)
+  createdAt      DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company         Company                     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  propertyVectors AiPropertyEmbedding[]
+  chunkVectors    AiKnowledgeChunkEmbedding[]
+
+  @@unique([companyId, id], map: "uq_ai_embedding_versions_company_id")
+  @@unique([companyId, scope, modelName, versionTag], map: "uq_ai_embedding_versions_company_scope_model_ver")
+  @@index([companyId, scope, status, createdAt(sort: Desc)], map: "idx_ai_embedding_versions_company_scope_status")
+  @@map("ai_embedding_versions")
+}
+
+model AiPropertyEmbedding {
+  id                 String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String                      @map("company_id") @db.Uuid
+  propertyId         String                      @map("property_id") @db.Uuid
+  embeddingVersionId String                      @map("embedding_version_id") @db.Uuid
+  contentHash        String                      @map("content_hash") @db.VarChar(64)
+  embeddingText      String                      @map("embedding_text")
+  embedding          Unsupported("vector(384)")?
+  isActive           Boolean                     @default(true) @map("is_active")
+  indexedAt          DateTime?                   @map("indexed_at") @db.Timestamptz(6)
+  createdAt          DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company          Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  property         Property           @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  embeddingVersion AiEmbeddingVersion @relation(fields: [embeddingVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, propertyId, embeddingVersionId], map: "uq_ai_property_embeddings_ver_prop")
+  @@index([companyId, embeddingVersionId, isActive], map: "idx_ai_property_embeddings_company_ver_active")
+  @@map("ai_property_embeddings")
+}
+
+model AiKnowledgeChunkEmbedding {
+  id                 String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String                      @map("company_id") @db.Uuid
+  chunkId            String                      @map("chunk_id") @db.Uuid
+  embeddingVersionId String                      @map("embedding_version_id") @db.Uuid
+  contentHash        String                      @map("content_hash") @db.VarChar(64)
+  embedding          Unsupported("vector(384)")?
+  indexedAt          DateTime?                   @map("indexed_at") @db.Timestamptz(6)
+  createdAt          DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company          Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  chunk            AiKnowledgeChunk   @relation(fields: [chunkId], references: [id], onDelete: Cascade)
+  embeddingVersion AiEmbeddingVersion @relation(fields: [embeddingVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, chunkId, embeddingVersionId], map: "uq_ai_chunk_embeddings_ver_chunk")
+  @@index([companyId, embeddingVersionId], map: "idx_ai_chunk_embeddings_company_ver")
+  @@map("ai_knowledge_chunk_embeddings")
+}
+
+model AiLeadFeatureSnapshot {
+  id                       String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId                String    @map("company_id") @db.Uuid
+  leadId                   String    @map("lead_id") @db.Uuid
+  cutoffAt                 DateTime  @map("cutoff_at") @db.Timestamptz(6)
+  featureSchemaVersion     String    @default("FEAT_V1") @map("feature_schema_version") @db.VarChar(32)
+  leadSource               String    @map("lead_source") @db.VarChar(40)
+  leadIntent               String    @map("lead_intent") @db.VarChar(16)
+  leadPriority             String    @map("lead_priority") @db.VarChar(16)
+  preferredPropertyType    String?   @map("preferred_property_type") @db.VarChar(24)
+  preferredBhk             Int?      @map("preferred_bhk") @db.SmallInt
+  hasBudgetRange           Boolean   @default(false) @map("has_budget_range")
+  budgetMidpointBucket     String    @default("UNSPECIFIED") @map("budget_midpoint_bucket") @db.VarChar(32)
+  hasPreferredLocation     Boolean   @default(false) @map("has_preferred_location")
+  hasPurchaseTimeline      Boolean   @default(false) @map("has_purchase_timeline")
+  whatsappOptIn            Boolean   @default(true) @map("whatsapp_opt_in")
+  emailOptIn               Boolean   @default(true) @map("email_opt_in")
+  voiceOptIn               Boolean   @default(false) @map("voice_opt_in")
+  leadAgeDays              Int       @default(0) @map("lead_age_days")
+  outboundMessages7d       Int       @default(0) @map("outbound_messages_7d")
+  inboundReplies7d         Int       @default(0) @map("inbound_replies_7d")
+  inboundReplies30d        Int       @default(0) @map("inbound_replies_30d")
+  emailOpens30d            Int       @default(0) @map("email_opens_30d")
+  emailClicks30d           Int       @default(0) @map("email_clicks_30d")
+  voiceCallsAnswered30d    Int       @default(0) @map("voice_calls_answered_30d")
+  voiceCallsMissed30d      Int       @default(0) @map("voice_calls_missed_30d")
+  voiceQualifiedCalls30d   Int       @default(0) @map("voice_qualified_calls_30d")
+  followupsCompleted30d    Int       @default(0) @map("followups_completed_30d")
+  followupsOverdueAtCutoff Int       @default(0) @map("followups_overdue_at_cutoff")
+  propertyInterestsCount   Int       @default(0) @map("property_interests_count")
+  activitiesCount30d       Int       @default(0) @map("activities_count_30d")
+  daysSinceLastInbound     Int?      @map("days_since_last_inbound")
+  siteVisitActivityCount   Int       @default(0) @map("site_visit_activity_count")
+  featuresJson             Json      @default("{}") @map("features_json")
+  labelConverted           Boolean?  @map("label_converted")
+  labelHorizonDays         Int?      @map("label_horizon_days")
+  expiresAt                DateTime  @map("expires_at") @db.Timestamptz(6)
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company     Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead        Lead               @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  predictions AiLeadPrediction[]
+
+  @@unique([companyId, id], map: "uq_ai_lead_feature_snapshots_company_id")
+  @@unique([companyId, leadId, cutoffAt, featureSchemaVersion], map: "uq_ai_lead_feature_snapshots_point")
+  @@index([companyId, leadId, cutoffAt(sort: Desc)], map: "idx_ai_lead_snapshots_company_lead_cutoff")
+  @@index([expiresAt], map: "idx_ai_lead_snapshots_expires")
+  @@map("ai_lead_feature_snapshots")
+}
+
+model AiModelVersion {
+  id                    String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId             String                  @map("company_id") @db.Uuid
+  modelName             String                  @default("lead_conversion") @map("model_name") @db.VarChar(80)
+  modelFamily           AiMlModelFamily         @map("model_family")
+  versionNumber         Int                     @map("version_number")
+  status                AiMlModelStatus         @default(CANDIDATE)
+  calibrationTier       AiPredictionCalibration @default(INSUFFICIENT_DATA) @map("calibration_tier")
+  isActive              Boolean                 @default(false) @map("is_active")
+  featureSchemaVersion  String                  @default("FEAT_V1") @map("feature_schema_version") @db.VarChar(32)
+  artifactPath          String?                 @map("artifact_path") @db.VarChar(500)
+  artifactSha256        String?                 @map("artifact_sha256") @db.VarChar(64)
+  artifactSizeBytes     BigInt?                 @map("artifact_size_bytes")
+  trainingSampleCount   Int                     @default(0) @map("training_sample_count")
+  positiveSampleCount   Int                     @default(0) @map("positive_sample_count")
+  negativeSampleCount   Int                     @default(0) @map("negative_sample_count")
+  validationSampleCount Int                     @default(0) @map("validation_sample_count")
+  holdoutSampleCount    Int                     @default(0) @map("holdout_sample_count")
+  holdoutPositiveCount  Int                     @default(0) @map("holdout_positive_count")
+  holdoutNegativeCount  Int                     @default(0) @map("holdout_negative_count")
+  metricsJson           Json                    @default("{}") @map("metrics_json")
+  featureSchemaJson     Json                    @default("{}") @map("feature_schema_json")
+  promotionNotes        String?                 @map("promotion_notes") @db.VarChar(500)
+  trainedAt             DateTime?               @map("trained_at") @db.Timestamptz(6)
+  promotedAt            DateTime?               @map("promoted_at") @db.Timestamptz(6)
+  rolledBackAt          DateTime?               @map("rolled_back_at") @db.Timestamptz(6)
+  createdAt             DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company     Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  predictions AiLeadPrediction[]
+
+  @@unique([companyId, id], map: "uq_ai_model_versions_company_id")
+  @@unique([companyId, modelName, versionNumber], map: "uq_ai_model_versions_company_name_ver")
+  @@index([companyId, modelName, status, versionNumber(sort: Desc)], map: "idx_ai_model_versions_company_status")
+  @@map("ai_model_versions")
+}
+
+model AiLeadPrediction {
+  id                     String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId              String                  @map("company_id") @db.Uuid
+  leadId                 String                  @map("lead_id") @db.Uuid
+  modelVersionId         String?                 @map("model_version_id") @db.Uuid
+  featureSnapshotId      String?                 @map("feature_snapshot_id") @db.Uuid
+  scoringEngine          String                  @default("ML_CONVERSION_V1") @map("scoring_engine") @db.VarChar(64)
+  conversionProbability  Float?                  @map("conversion_probability")
+  confidenceLow          Float?                  @map("confidence_low")
+  confidenceHigh         Float?                  @map("confidence_high")
+  calibrationTier        AiPredictionCalibration @default(INSUFFICIENT_DATA) @map("calibration_tier")
+  priorityBand           AiPredictionPriority    @default(INSUFFICIENT_DATA) @map("priority_band")
+  predictedIntent        LeadIntent?             @map("predicted_intent")
+  dropOffRiskScore       Float?                  @map("drop_off_risk_score")
+  attributionJson        Json                    @default("[]") @map("attribution_json")
+  explanationSummary     String?                 @map("explanation_summary") @db.VarChar(500)
+  predictedAt            DateTime                @default(now()) @map("predicted_at") @db.Timestamptz(6)
+  expiresAt              DateTime                @map("expires_at") @db.Timestamptz(6)
+
+  company         Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead            Lead                   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  modelVersion    AiModelVersion?        @relation(fields: [modelVersionId], references: [id], onDelete: Cascade)
+  featureSnapshot AiLeadFeatureSnapshot? @relation(fields: [featureSnapshotId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, leadId, predictedAt(sort: Desc)], map: "idx_ai_lead_predictions_company_lead_time")
+  @@index([expiresAt], map: "idx_ai_lead_predictions_expires")
+  @@map("ai_lead_predictions")
+}
+
+model AiSalesForecast {
+  id                       String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId                String                  @map("company_id") @db.Uuid
+  horizonDays              Int                     @map("horizon_days")
+  modelFamily              AiMlModelFamily         @default(FORECAST_BASELINE_V1) @map("model_family")
+  calibrationTier          AiPredictionCalibration @default(INSUFFICIENT_DATA) @map("calibration_tier")
+  predictedConversions     Float?                  @map("predicted_conversions")
+  lowerBound               Float?                  @map("lower_bound")
+  upperBound               Float?                  @map("upper_bound")
+  historicalConversionRate Float?                  @map("historical_conversion_rate")
+  sampleLeadCount          Int                     @default(0) @map("sample_lead_count")
+  sourceBreakdownJson      Json                    @default("[]") @map("source_breakdown_json")
+  summary                  String?                 @db.VarChar(500)
+  generatedAt              DateTime                @default(now()) @map("generated_at") @db.Timestamptz(6)
+  expiresAt                DateTime                @map("expires_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, horizonDays, generatedAt(sort: Desc)], map: "idx_ai_sales_forecasts_company_horizon")
+  @@index([expiresAt], map: "idx_ai_sales_forecasts_expires")
+  @@map("ai_sales_forecasts")
 }

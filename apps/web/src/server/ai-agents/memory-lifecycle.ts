@@ -117,6 +117,8 @@ export async function handleLeadOptOutMemoryLifecycle(
 ): Promise<{
   deletedCheckpoints: number;
   deletedMemories: number;
+  deletedMlPredictions: number;
+  deletedMlSnapshots: number;
   redisKeysToDelete: string[];
 }> {
   const checkpoints = await tx.aiConversationCheckpoint.findMany({
@@ -144,6 +146,8 @@ export async function handleLeadOptOutMemoryLifecycle(
   }
 
   let deletedMemories = 0;
+  let deletedMlPredictions = 0;
+  let deletedMlSnapshots = 0;
   if (params.fullOptOutOrErasure) {
     const delMem = await tx.aiLeadMemory.deleteMany({
       where: {
@@ -152,9 +156,32 @@ export async function handleLeadOptOutMemoryLifecycle(
       },
     });
     deletedMemories = delMem.count;
+
+    if (tx.aiLeadPrediction?.deleteMany) {
+      const delPred = await tx.aiLeadPrediction.deleteMany({
+        where: {
+          companyId: params.companyId,
+          leadId: params.leadId,
+        },
+      });
+      deletedMlPredictions = delPred.count;
+    }
+
+    if (tx.aiLeadFeatureSnapshot?.deleteMany) {
+      const delSnap = await tx.aiLeadFeatureSnapshot.deleteMany({
+        where: {
+          companyId: params.companyId,
+          leadId: params.leadId,
+        },
+      });
+      deletedMlSnapshots = delSnap.count;
+    }
   }
 
-  if (deletedCheckpoints > 0 || deletedMemories > 0) {
+  const totalPurged =
+    deletedCheckpoints + deletedMemories + deletedMlPredictions + deletedMlSnapshots;
+
+  if (totalPurged > 0) {
     await writeAuditLog(
       {
         companyId: params.companyId,
@@ -168,7 +195,7 @@ export async function handleLeadOptOutMemoryLifecycle(
           agentType: "CUSTOMER_CONVERSATION",
           leadId: params.leadId,
           outcome: params.fullOptOutOrErasure ? "FULL_OPT_OUT_PURGE" : "CHANNEL_OPT_OUT_PURGE",
-          purgedCount: deletedCheckpoints + deletedMemories,
+          purgedCount: totalPurged,
         }),
         ipAddress: params.ipAddress,
       },
@@ -176,7 +203,13 @@ export async function handleLeadOptOutMemoryLifecycle(
     );
   }
 
-  return { deletedCheckpoints, deletedMemories, redisKeysToDelete };
+  return {
+    deletedCheckpoints,
+    deletedMemories,
+    deletedMlPredictions,
+    deletedMlSnapshots,
+    redisKeysToDelete,
+  };
 }
 
 /**
@@ -233,4 +266,71 @@ export async function purgeExpiredAiRecords(
   }
 
   return counts;
+}
+
+/**
+ * Batch-limited retention purge for Stage 9 ML snapshots (180d), predictions (180d), and sales forecasts (90d).
+ * Uses bounded ID selection (`take: batchSize`) so retention sweeps remain predictable under RLS.
+ */
+export async function purgeExpiredMlRecords(
+  batchSize = 200,
+  companyId: string | null = null
+): Promise<{
+  expiredPredictions: number;
+  expiredFeatureSnapshots: number;
+  expiredSalesForecasts: number;
+}> {
+  const safeBatch = Math.max(1, Math.min(1000, Math.trunc(batchSize)));
+  const now = new Date();
+  const scopeFilter = companyId ? { companyId } : {};
+
+  return runInTenantTransaction(companyId, companyId === null, async (tx) => {
+    const duePredIds = await tx.aiLeadPrediction.findMany({
+      where: { ...scopeFilter, expiresAt: { lte: now } },
+      take: safeBatch,
+      orderBy: { expiresAt: "asc" },
+      select: { id: true },
+    });
+
+    const delPred =
+      duePredIds.length > 0
+        ? await tx.aiLeadPrediction.deleteMany({
+            where: { ...scopeFilter, id: { in: duePredIds.map((r) => r.id) } },
+          })
+        : { count: 0 };
+
+    const dueSnapIds = await tx.aiLeadFeatureSnapshot.findMany({
+      where: { ...scopeFilter, expiresAt: { lte: now } },
+      take: safeBatch,
+      orderBy: { expiresAt: "asc" },
+      select: { id: true },
+    });
+
+    const delSnap =
+      dueSnapIds.length > 0
+        ? await tx.aiLeadFeatureSnapshot.deleteMany({
+            where: { ...scopeFilter, id: { in: dueSnapIds.map((r) => r.id) } },
+          })
+        : { count: 0 };
+
+    const dueForecastIds = await tx.aiSalesForecast.findMany({
+      where: { ...scopeFilter, expiresAt: { lte: now } },
+      take: safeBatch,
+      orderBy: { expiresAt: "asc" },
+      select: { id: true },
+    });
+
+    const delForecast =
+      dueForecastIds.length > 0
+        ? await tx.aiSalesForecast.deleteMany({
+            where: { ...scopeFilter, id: { in: dueForecastIds.map((r) => r.id) } },
+          })
+        : { count: 0 };
+
+    return {
+      expiredPredictions: delPred.count,
+      expiredFeatureSnapshots: delSnap.count,
+      expiredSalesForecasts: delForecast.count,
+    };
+  });
 }

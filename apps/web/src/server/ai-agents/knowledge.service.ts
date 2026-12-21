@@ -333,6 +333,15 @@ export async function syncAvailablePropertiesToKnowledge(
       data: { status: "ARCHIVED" },
     });
 
+    await tx.aiPropertyEmbedding.updateMany({
+      where: {
+        companyId,
+        isActive: true,
+        ...(activeIds.size > 0 ? { propertyId: { notIn: Array.from(activeIds) } } : {}),
+      },
+      data: { isActive: false },
+    });
+
     let indexedCount = 0;
     let unchangedCount = 0;
 
