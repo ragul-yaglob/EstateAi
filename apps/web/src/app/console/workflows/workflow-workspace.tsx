@@ -757,9 +757,9 @@ export function WorkflowWorkspace({
             </span>
             <span className="ml-1.5 text-amber-900">
               WhatsApp, Email, and AI Voice nodes execute only in SIMULATED mode with runtime
-              compliance checks. Note: Continuous Celery Worker/Beat daemon operation still
-              requires operational verification; scheduled delays can be tested using Supervised
-              Dispatch in Reconciliation &amp; Worker.
+              compliance checks. Continuous Celery Worker/Beat scheduling is verified against Redis;
+              ensure the Celery Worker &amp; Beat services are running for automatic background ticks,
+              or use Supervised Dispatch in Reconciliation &amp; Worker for on-demand sweeps.
             </span>
           </div>
         </div>
@@ -1709,9 +1709,10 @@ export function WorkflowWorkspace({
               <div>
                 <PanelTitle>Celery Worker, Beat Schedule &amp; Redis Health</PanelTitle>
                 <PanelDescription>
-                  Continuous Celery Worker/Beat daemon operation still requires operational
-                  verification. Use the supervised operator sweep below to test due delays,
-                  approval expirations, and pending outbox events on demand.
+                  Celery Worker/Beat 30s scheduling, Redis distributed locking, and heartbeat
+                  monitoring are verified. Live status below reflects whether Worker/Beat processes
+                  are currently running; use the supervised operator sweep below for on-demand
+                  approval expirations, due delays, and outbox processing.
                 </PanelDescription>
               </div>
               <Button
