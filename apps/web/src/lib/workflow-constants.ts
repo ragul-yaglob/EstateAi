@@ -67,6 +67,8 @@ export const WORKFLOW_NODE_TYPES = [
   "EMAIL_SEND_TEMPLATE",
   "EMAIL_DRAFT_OR_SEND",
   "VOICE_START_OUTBOUND_CALL",
+  "AI_RUN_AGENT",
+  "AI_SCORE_LEAD",
 ] as const;
 export type WorkflowNodeType = (typeof WORKFLOW_NODE_TYPES)[number];
 
@@ -121,6 +123,7 @@ export const APPROVAL_GATED_ACTION_TYPES = new Set<WorkflowNodeType>([
   "EMAIL_DRAFT_OR_SEND",
   "EMAIL_SEND_TEMPLATE",
   "VOICE_START_OUTBOUND_CALL",
+  "AI_RUN_AGENT",
 ]);
 
 export interface WorkflowPresetBlueprint {

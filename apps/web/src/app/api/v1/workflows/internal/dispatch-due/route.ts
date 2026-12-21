@@ -7,6 +7,7 @@ import {
   scanDueAndOverdueFollowUps,
 } from "@/server/services/workflow-engine.service";
 import { expireOverdueWorkflowApprovals } from "@/server/services/workflow.service";
+import { purgeExpiredAiRecords } from "@/server/ai-agents/memory-lifecycle";
 
 export const dynamic = "force-dynamic";
 
@@ -46,6 +47,9 @@ export async function POST(request: NextRequest) {
     // 4. Recover crashed runs (expired leases) and advance due DELAY / timeout runs
     const runs = await recoverAndAdvanceDueRuns(workerId, 25);
 
+    // 5. Purge expired Stage 8 AI checkpoints, lead memories, and agent runs (+ Redis sync)
+    const aiRetention = await purgeExpiredAiRecords(100);
+
     return apiSuccess(
       {
         workerId,
@@ -53,6 +57,7 @@ export async function POST(request: NextRequest) {
         followUps,
         events,
         runs,
+        aiRetention,
       },
       { requestId: meta.requestId }
     );

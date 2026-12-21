@@ -14,8 +14,8 @@ export function PageHeader({
   actions,
 }: PageHeaderProps) {
   return (
-    <div className="mb-6 flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
-      <div>
+    <div className="mb-6 flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="min-w-0">
         {breadcrumb && (
           <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             {breadcrumb}
@@ -26,7 +26,11 @@ export function PageHeader({
         </h1>
         {description && <p className="mt-1 text-xs text-slate-600">{description}</p>}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 sm:justify-end">
+          {actions}
+        </div>
+      )}
     </div>
   );
 }

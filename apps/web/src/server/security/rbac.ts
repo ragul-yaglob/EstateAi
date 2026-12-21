@@ -14,6 +14,8 @@ export type Permission =
   | "properties:write"
   | "workflows:manage"
   | "ai_agents:manage"
+  | "ai_agents:insights"
+  | "ai_agents:assist"
   | "integrations:manage"
   | "campaigns:manage"
   | "audit_logs:read"
@@ -43,6 +45,8 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     "properties:write",
     "workflows:manage",
     "ai_agents:manage",
+    "ai_agents:insights",
+    "ai_agents:assist",
     "integrations:manage",
     "campaigns:manage",
     "audit_logs:read",
@@ -59,6 +63,8 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     "properties:write",
     "workflows:manage",
     "ai_agents:manage",
+    "ai_agents:insights",
+    "ai_agents:assist",
     "integrations:manage",
     "campaigns:manage",
     "audit_logs:read",
@@ -74,6 +80,8 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     "properties:write",
     "workflows:manage",
     "ai_agents:manage",
+    "ai_agents:insights",
+    "ai_agents:assist",
     "integrations:manage",
     "campaigns:manage",
     "audit_logs:read",
@@ -86,12 +94,15 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     "properties:read",
     "properties:write",
     "workflows:manage",
+    "ai_agents:insights",
+    "ai_agents:assist",
     "campaigns:manage",
     "reports:read",
   ],
   SALES_REP: [
     "properties:read",
     "leads:write",
+    "ai_agents:assist",
     "reports:read",
   ],
 };

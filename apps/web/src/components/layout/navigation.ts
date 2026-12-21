@@ -1,5 +1,6 @@
 import {
   Activity,
+  Bot,
   CalendarCheck2,
   Contact,
   FileText,
@@ -99,6 +100,12 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
         href: "/console/workflows",
         icon: GitBranch,
         requiredPermission: "workflows:manage",
+      },
+      {
+        label: "AI Agents",
+        href: "/console/ai-agents",
+        icon: Bot,
+        requiredPermission: "ai_agents:assist",
       },
     ],
   },

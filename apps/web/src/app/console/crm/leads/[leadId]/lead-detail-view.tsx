@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   Archive,
   ArrowLeft,
+  Bot,
   Building2,
   CalendarPlus,
   CheckCircle2,
@@ -34,6 +35,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
+import { LeadCopilotDrawer } from "@/components/crm/lead-copilot-drawer";
 import { ErrorBanner } from "@/components/patterns/error-banner";
 import {
   formatBudgetRange,
@@ -151,6 +153,7 @@ export function LeadDetailView({
   const [convertOpen, setConvertOpen] = React.useState(false);
   const [archiveConfirm, setArchiveConfirm] = React.useState(false);
   const [followUpOpen, setFollowUpOpen] = React.useState(false);
+  const [copilotOpen, setCopilotOpen] = React.useState(false);
   const [linkPropId, setLinkPropId] = React.useState("");
 
   const [editForm, setEditForm] = React.useState({
@@ -380,6 +383,15 @@ export function LeadDetailView({
             >
               <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
               Schedule Follow-up
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setCopilotOpen(true)}
+            >
+              <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+              AI Lead Copilot
             </Button>
             {!lead.customer && (
               <Button type="button" size="sm" onClick={() => setConvertOpen(true)}>
@@ -1011,6 +1023,19 @@ export function LeadDetailView({
           );
           if (ok) setArchiveConfirm(false);
         }}
+      />
+
+      <LeadCopilotDrawer
+        open={copilotOpen}
+        onOpenChange={setCopilotOpen}
+        leadId={lead.id}
+        leadName={lead.fullName}
+        leadStatus={lead.status}
+        preferredLocation={lead.preferredLocation}
+        preferredBhk={lead.preferredBhk}
+        companyId={companyId}
+        isSuperAdmin={isSuperAdmin}
+        onLeadUpdated={refreshLead}
       />
     </div>
   );

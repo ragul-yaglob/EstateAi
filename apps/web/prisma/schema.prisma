@@ -325,6 +325,66 @@ enum DispatchIntentStatus {
   UNKNOWN_RECONCILE
 }
 
+enum AiAgentType {
+  CUSTOMER_CONVERSATION
+  LEAD_QUALIFICATION
+  PROPERTY_RECOMMENDATION
+  FOLLOW_UP
+  APPOINTMENT
+  LEAD_SCORING
+  SALES_INTELLIGENCE
+  MANAGER_ASSISTANT
+}
+
+enum AiAgentRunStatus {
+  RUNNING
+  COMPLETED
+  WAITING_APPROVAL
+  ESCALATED
+  FAILED
+}
+
+enum AiAgentExecutionMode {
+  OLLAMA
+  DETERMINISTIC_FALLBACK
+}
+
+enum AiKnowledgeSourceType {
+  PROPERTY_CATALOG
+  COMPANY_FAQ
+  BROCHURE
+  POLICY
+  CUSTOM_TEXT
+}
+
+enum AiKnowledgeStatus {
+  PENDING
+  INDEXED
+  FAILED
+  ARCHIVED
+}
+
+enum AiMemoryScope {
+  CONVERSATION_SUMMARY
+  PREFERENCE
+  OBJECTION
+  VERIFIED_CONTEXT
+}
+
+enum AiAgentToolOutcome {
+  EXECUTED
+  QUEUED_APPROVAL
+  BLOCKED_COMPLIANCE
+  BLOCKED_RBAC
+  REJECTED
+}
+
+enum AiLeadTemperature {
+  HOT
+  WARM
+  COLD
+}
+
 model Company {
   id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name         String        @db.VarChar(160)
@@ -365,6 +425,14 @@ model Company {
   workflowStepLogs      WorkflowStepLog[]
   workflowApprovals     WorkflowApproval[]
   workflowDispatches    WorkflowActionDispatch[]
+  aiAgentConfigs        AiAgentConfig[]
+  aiKnowledgeDocuments  AiKnowledgeDocument[]
+  aiKnowledgeChunks     AiKnowledgeChunk[]
+  aiCheckpoints         AiConversationCheckpoint[]
+  aiLeadMemories        AiLeadMemory[]
+  aiAgentRuns           AiAgentRun[]
+  aiAgentToolCalls      AiAgentToolCall[]
+  aiLeadScores          AiLeadScore[]
 
   @@map("companies")
 }
@@ -397,8 +465,10 @@ model User {
   createdWorkflows       Workflow[]             @relation("WorkflowCreator")
   updatedWorkflows       Workflow[]             @relation("WorkflowUpdater")
   publishedWorkflowVers  WorkflowVersion[]      @relation("WorkflowPublisher")
-  decidedApprovals       WorkflowApproval[]     @relation("WorkflowApprovalDecider")
+  decidedApprovals       WorkflowApproval[]       @relation("WorkflowApprovalDecider")
   reconciledDispatches   WorkflowActionDispatch[] @relation("WorkflowDispatchReconciler")
+  createdKnowledgeDocs   AiKnowledgeDocument[]    @relation("AiKnowledgeDocCreator")
+  aiAgentRuns            AiAgentRun[]             @relation("AiAgentRunActor")
 
   @@index([companyId, role, status], map: "idx_users_company_role_status")
   @@map("users")
@@ -513,9 +583,10 @@ model Property {
   createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company         Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  interestedLeads Lead[]                 @relation("PropertyLeads")
-  leadInterests   LeadPropertyInterest[]
+  company            Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  interestedLeads    Lead[]                 @relation("PropertyLeads")
+  leadInterests      LeadPropertyInterest[]
+  knowledgeDocuments AiKnowledgeDocument[]
 
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_properties_company_status")
   @@map("properties")
@@ -573,6 +644,10 @@ model Lead {
   voiceCallLogs      VoiceCallLog[]
   workflowRuns       WorkflowRun[]
   workflowApprovals  WorkflowApproval[]
+  aiCheckpoints      AiConversationCheckpoint[]
+  aiMemories         AiLeadMemory[]
+  aiAgentRuns        AiAgentRun[]
+  aiLeadScores       AiLeadScore[]
 
   @@index([companyId, createdAt(sort: Desc)], map: "idx_leads_company_created")
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_leads_company_status")
@@ -1102,6 +1177,7 @@ model WorkflowRun {
   stepLogs        WorkflowStepLog[]
   approvals       WorkflowApproval[]
   dispatches      WorkflowActionDispatch[]
+  aiAgentRuns     AiAgentRun[]
 
   @@unique([workflowId, idempotencyKey], map: "uq_workflow_runs_workflow_idempotency")
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_workflow_runs_company_status")
@@ -1171,6 +1247,7 @@ model WorkflowApproval {
   workflowVersion WorkflowVersion  @relation(fields: [workflowVersionId], references: [id], onDelete: Restrict)
   lead            Lead?            @relation(fields: [leadId], references: [id], onDelete: SetNull)
   decidedByUser   User?            @relation("WorkflowApprovalDecider", fields: [decidedByUserId], references: [id], onDelete: SetNull)
+  aiAgentToolCalls AiAgentToolCall[]
 
   @@index([companyId, status, expiresAt], map: "idx_workflow_approvals_company_status_exp")
   @@index([status, expiresAt], map: "idx_workflow_approvals_expiry_sweep")
@@ -1208,4 +1285,198 @@ model WorkflowActionDispatch {
   @@index([companyId, dispatchStatus, createdAt(sort: Desc)], map: "idx_workflow_dispatches_company_status")
   @@index([companyId, runId], map: "idx_workflow_dispatches_company_run")
   @@map("workflow_action_dispatches")
+}
+
+model AiAgentConfig {
+  id                       String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId                String      @map("company_id") @db.Uuid
+  agentType                AiAgentType @map("agent_type")
+  enabled                  Boolean     @default(true)
+  allowOllama              Boolean     @default(true) @map("allow_ollama")
+  modelName                String?     @map("model_name") @db.VarChar(120)
+  requireApprovalForWrites Boolean     @default(true) @map("require_approval_for_writes")
+  allowedToolsJson         Json        @default("[]") @map("allowed_tools_json")
+  systemInstructions       String?     @map("system_instructions")
+  dailyRunLimit            Int         @default(500) @map("daily_run_limit")
+  retentionDays            Int         @default(90) @map("retention_days")
+  escalationRulesJson      Json        @default("{}") @map("escalation_rules_json")
+  createdAt                DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, agentType], map: "uq_ai_agent_configs_company_agent")
+  @@index([companyId, enabled], map: "idx_ai_agent_configs_company_enabled")
+  @@map("ai_agent_configs")
+}
+
+model AiKnowledgeDocument {
+  id              String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String                @map("company_id") @db.Uuid
+  sourceType      AiKnowledgeSourceType @map("source_type")
+  propertyId      String?               @map("property_id") @db.Uuid
+  title           String                @db.VarChar(200)
+  contentText     String                @map("content_text")
+  contentHash     String                @map("content_hash") @db.VarChar(64)
+  status          AiKnowledgeStatus     @default(PENDING)
+  chunkCount      Int                   @default(0) @map("chunk_count")
+  indexedAt       DateTime?             @map("indexed_at") @db.Timestamptz(6)
+  createdByUserId String?               @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company       Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  property      Property?          @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  createdByUser User?              @relation("AiKnowledgeDocCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  chunks        AiKnowledgeChunk[]
+
+  @@unique([companyId, sourceType, contentHash], map: "uq_ai_knowledge_docs_company_source_hash")
+  @@index([companyId, status, updatedAt(sort: Desc)], map: "idx_ai_knowledge_docs_company_status")
+  @@map("ai_knowledge_documents")
+}
+
+model AiKnowledgeChunk {
+  id           String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String                       @map("company_id") @db.Uuid
+  documentId   String                       @map("document_id") @db.Uuid
+  chunkIndex   Int                          @map("chunk_index")
+  chunkText    String                       @map("chunk_text")
+  tokenCount   Int                          @default(0) @map("token_count")
+  metadataJson Json                         @default("{}") @map("metadata_json")
+  searchVector Unsupported("tsvector")?     @map("search_vector")
+  embedding    Unsupported("vector(384)")?
+  createdAt    DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company  Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  document AiKnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, documentId, chunkIndex], map: "uq_ai_knowledge_chunks_doc_idx")
+  @@index([companyId, documentId], map: "idx_ai_knowledge_chunks_company_doc")
+  @@map("ai_knowledge_chunks")
+}
+
+model AiConversationCheckpoint {
+  id             String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String               @map("company_id") @db.Uuid
+  leadId         String?              @map("lead_id") @db.Uuid
+  channel        CommunicationChannel
+  threadId       String               @map("thread_id") @db.VarChar(180)
+  activeLanguage String               @default("en") @map("active_language") @db.VarChar(8)
+  stateJson      Json                 @default("{}") @map("state_json")
+  lastTurnAt     DateTime             @default(now()) @map("last_turn_at") @db.Timestamptz(6)
+  expiresAt      DateTime             @map("expires_at") @db.Timestamptz(6)
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead    Lead?   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, channel, threadId], map: "uq_ai_checkpoints_company_channel_thread")
+  @@index([companyId, leadId], map: "idx_ai_checkpoints_company_lead")
+  @@index([expiresAt], map: "idx_ai_checkpoints_expires")
+  @@map("ai_conversation_checkpoints")
+}
+
+model AiLeadMemory {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String        @map("company_id") @db.Uuid
+  leadId         String        @map("lead_id") @db.Uuid
+  scope          AiMemoryScope
+  memoryKey      String        @map("memory_key") @db.VarChar(120)
+  summaryText    String        @map("summary_text") @db.VarChar(1000)
+  confidence     Float         @default(0.8)
+  sourceRef      String?       @map("source_ref") @db.VarChar(180)
+  lastAccessedAt DateTime      @default(now()) @map("last_accessed_at") @db.Timestamptz(6)
+  expiresAt      DateTime?     @map("expires_at") @db.Timestamptz(6)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead    Lead    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, leadId, scope, memoryKey], map: "uq_ai_lead_memories_scope_key")
+  @@index([companyId, leadId, scope], map: "idx_ai_lead_memories_company_lead")
+  @@index([expiresAt], map: "idx_ai_lead_memories_expires")
+  @@map("ai_lead_memories")
+}
+
+model AiAgentRun {
+  id                String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String                @map("company_id") @db.Uuid
+  idempotencyKey    String                @map("idempotency_key") @db.VarChar(180)
+  agentType         AiAgentType           @map("agent_type")
+  workflowRunId     String?               @map("workflow_run_id") @db.Uuid
+  leadId            String?               @map("lead_id") @db.Uuid
+  actorUserId       String?               @map("actor_user_id") @db.Uuid
+  channel           CommunicationChannel?
+  status            AiAgentRunStatus      @default(RUNNING)
+  executionMode     AiAgentExecutionMode  @default(DETERMINISTIC_FALLBACK) @map("execution_mode")
+  modelUsed         String?               @map("model_used") @db.VarChar(120)
+  promptTokens      Int                   @default(0) @map("prompt_tokens")
+  completionTokens  Int                   @default(0) @map("completion_tokens")
+  latencyMs         Int?                  @map("latency_ms")
+  inputSnapshotJson Json                  @default("{}") @map("input_snapshot_json")
+  outputJson        Json                  @default("{}") @map("output_json")
+  errorMessage      String?               @map("error_message") @db.VarChar(1000)
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  expiresAt         DateTime              @map("expires_at") @db.Timestamptz(6)
+
+  company     Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  workflowRun WorkflowRun?      @relation(fields: [workflowRunId], references: [id], onDelete: SetNull)
+  lead        Lead?             @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  actorUser   User?             @relation("AiAgentRunActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  toolCalls   AiAgentToolCall[]
+
+  @@unique([companyId, idempotencyKey], map: "uq_ai_agent_runs_company_idempotency")
+  @@index([companyId, agentType, createdAt(sort: Desc)], map: "idx_ai_agent_runs_company_agent")
+  @@index([companyId, leadId, createdAt(sort: Desc)], map: "idx_ai_agent_runs_company_lead")
+  @@index([expiresAt], map: "idx_ai_agent_runs_expires")
+  @@map("ai_agent_runs")
+}
+
+model AiAgentToolCall {
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String             @map("company_id") @db.Uuid
+  agentRunId         String             @map("agent_run_id") @db.Uuid
+  toolName           String             @map("tool_name") @db.VarChar(120)
+  argumentsJson      Json               @default("{}") @map("arguments_json")
+  permissionChecked  String             @map("permission_checked") @db.VarChar(80)
+  requiresApproval   Boolean            @default(false) @map("requires_approval")
+  workflowApprovalId String?            @map("workflow_approval_id") @db.Uuid
+  outcome            AiAgentToolOutcome
+  resultJson         Json               @default("{}") @map("result_json")
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt          DateTime           @map("expires_at") @db.Timestamptz(6)
+
+  company          Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  agentRun         AiAgentRun        @relation(fields: [agentRunId], references: [id], onDelete: Cascade)
+  workflowApproval WorkflowApproval? @relation(fields: [workflowApprovalId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, agentRunId], map: "idx_ai_agent_tool_calls_run")
+  @@index([companyId, outcome, createdAt(sort: Desc)], map: "idx_ai_agent_tool_calls_outcome")
+  @@index([workflowApprovalId], map: "idx_ai_agent_tool_calls_approval")
+  @@index([expiresAt], map: "idx_ai_agent_tool_calls_expires")
+  @@map("ai_agent_tool_calls")
+}
+
+model AiLeadScore {
+  id              String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String            @map("company_id") @db.Uuid
+  leadId          String            @map("lead_id") @db.Uuid
+  scoringEngine   String            @default("DETERMINISTIC_V1") @map("scoring_engine") @db.VarChar(64)
+  totalScore      Int               @map("total_score")
+  fitScore        Int               @map("fit_score")
+  engagementScore Int               @map("engagement_score")
+  intentScore     Int               @map("intent_score")
+  temperature     AiLeadTemperature
+  factorsJson     Json              @default("{}") @map("factors_json")
+  scoredAt        DateTime          @default(now()) @map("scored_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead    Lead    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, leadId, scoredAt(sort: Desc)], map: "idx_ai_lead_scores_company_lead")
+  @@index([companyId, totalScore(sort: Desc)], map: "idx_ai_lead_scores_company_score")
+  @@map("ai_lead_scores")
 }

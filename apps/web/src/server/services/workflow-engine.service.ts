@@ -815,6 +815,85 @@ export async function executeWorkflowDryRun(params: {
             },
           });
         }
+      } else if (currentNode.type === "AI_SCORE_LEAD") {
+        traces.push({
+          nodeId: currentNode.id,
+          nodeType: currentNode.type,
+          nodeLabel: currentNode.label,
+          status: "SUCCEEDED",
+          simulatedOutput: {
+            mode: "SIMULATED_DRY_RUN",
+            scoringEngine: "DETERMINISTIC_V1",
+            crmMutationSkipped: true,
+            externalCallExecuted: false,
+            leadId: lead?.id ?? null,
+          },
+        });
+      } else if (currentNode.type === "AI_RUN_AGENT") {
+        const channel: CommunicationChannel =
+          currentNode.config.channel === "EMAIL" || currentNode.config.channel === "VOICE"
+            ? (currentNode.config.channel as CommunicationChannel)
+            : "WHATSAPP";
+        const sendReply = Boolean(currentNode.config.sendReply);
+        const compliance =
+          sendReply && lead
+            ? await revalidateChannelCompliance(tx, {
+                companyId: params.companyId,
+                leadId: lead.id,
+                channel,
+                nodeType:
+                  channel === "EMAIL"
+                    ? "EMAIL_DRAFT_OR_SEND"
+                    : channel === "VOICE"
+                      ? "VOICE_START_OUTBOUND_CALL"
+                      : "WHATSAPP_SEND_MESSAGE",
+                config: currentNode.config,
+              })
+            : { allowed: true };
+
+        const requiresApproval = Boolean(currentNode.config.requireHumanApproval ?? true);
+        if (sendReply && !compliance.allowed) {
+          traces.push({
+            nodeId: currentNode.id,
+            nodeType: currentNode.type,
+            nodeLabel: currentNode.label,
+            status: "SKIPPED_COMPLIANCE",
+            complianceReason: compliance.reason,
+            simulatedOutput: {
+              mode: "SIMULATED_DRY_RUN",
+              channel,
+              externalCallExecuted: false,
+              complianceCode: compliance.code,
+            },
+          });
+        } else if (requiresApproval) {
+          traces.push({
+            nodeId: currentNode.id,
+            nodeType: currentNode.type,
+            nodeLabel: currentNode.label,
+            status: "WOULD_REQUIRE_APPROVAL",
+            simulatedOutput: {
+              mode: "SIMULATED_DRY_RUN",
+              agentType: String(currentNode.config.agentType ?? "CUSTOMER_CONVERSATION"),
+              channel,
+              externalCallExecuted: false,
+              approvalExpiryHours: Number(currentNode.config.approvalExpiryHours ?? 48),
+            },
+          });
+        } else {
+          traces.push({
+            nodeId: currentNode.id,
+            nodeType: currentNode.type,
+            nodeLabel: currentNode.label,
+            status: "SUCCEEDED",
+            simulatedOutput: {
+              mode: "SIMULATED_DRY_RUN",
+              agentType: String(currentNode.config.agentType ?? "CUSTOMER_CONVERSATION"),
+              channel,
+              externalCallExecuted: false,
+            },
+          });
+        }
       } else {
         traces.push({
           nodeId: currentNode.id,
@@ -1231,6 +1310,178 @@ export async function executeLiveWorkflowStep(params: {
     });
 
     await upsertStep("SUCCEEDED", { output: { nextHandle: "default", ...out } });
+    return { outcome: "ADVANCE", nextHandle: "default" };
+  }
+
+  // Stage 8 AI Agent workflow actions (AI_SCORE_LEAD & AI_RUN_AGENT)
+  if (params.node.type === "AI_SCORE_LEAD") {
+    const { executeWorkflowAiStep } = await import("@/server/services/ai-agent.service");
+    const aiStepOut = await executeWorkflowAiStep({
+      companyId: params.companyId,
+      workflowRunId: run.id,
+      stepIdempotencyKey: stepKey,
+      nodeType: "AI_SCORE_LEAD",
+      nodeConfig: params.node.config,
+      leadId: run.leadId,
+      actorUserId: params.actorUserId,
+    });
+    if (!aiStepOut.ok) {
+      await upsertStep("FAILED", { errorMessage: aiStepOut.reason });
+      return { outcome: "FAILED", nextHandle: "default", errorMessage: aiStepOut.reason };
+    }
+    await upsertStep("SUCCEEDED", {
+      output: { nextHandle: "default", idempotencyKey: aiStepOut.idempotencyKey, summary: aiStepOut.summary },
+    });
+    return { outcome: "ADVANCE", nextHandle: "default" };
+  }
+
+  if (params.node.type === "AI_RUN_AGENT") {
+    const aiChannel: CommunicationChannel =
+      params.node.config.channel === "EMAIL" || params.node.config.channel === "VOICE"
+        ? (params.node.config.channel as CommunicationChannel)
+        : "WHATSAPP";
+    const sendReply = Boolean(params.node.config.sendReply);
+    const requiresAiApproval =
+      Boolean(params.node.config.requireHumanApproval ?? true) && !params.bypassApprovalGateOnce;
+
+    if (requiresAiApproval) {
+      const expiryHours = Math.max(1, Math.min(336, Number(params.node.config.approvalExpiryHours ?? 48)));
+      const expiresAt = new Date(Date.now() + expiryHours * 60 * 60 * 1000);
+      const complianceSnapshot = sendReply
+        ? await runInTenantTransaction(params.companyId, false, async (tx) =>
+            revalidateChannelCompliance(
+              tx,
+              {
+                companyId: params.companyId,
+                leadId: run.leadId,
+                channel: aiChannel,
+                nodeType:
+                  aiChannel === "EMAIL"
+                    ? "EMAIL_DRAFT_OR_SEND"
+                    : aiChannel === "VOICE"
+                      ? "VOICE_START_OUTBOUND_CALL"
+                      : "WHATSAPP_SEND_MESSAGE",
+                config: params.node.config,
+              },
+              params.overrides
+            )
+          )
+        : { allowed: true };
+
+      const stepLog = await upsertStep("WAITING_APPROVAL", {
+        output: {
+          expiresAt: expiresAt.toISOString(),
+          channel: aiChannel,
+          agentType: String(params.node.config.agentType ?? "CUSTOMER_CONVERSATION"),
+        },
+      });
+
+      const { redactPiiObject } = await import("@/server/ai-agents/pii");
+      await prisma.workflowApproval.create({
+        data: {
+          companyId: params.companyId,
+          runId: run.id,
+          stepLogId: stepLog.id,
+          workflowVersionId: params.workflowVersionId,
+          nodeId: params.node.id,
+          leadId: run.leadId,
+          channel: aiChannel,
+          actionType: "AI_RUN_AGENT",
+          status: "PENDING",
+          draftedPayloadJson: redactPiiObject(params.node.config),
+          complianceSnapshotJson: complianceSnapshot as unknown as Prisma.InputJsonValue,
+          expiresAt,
+        },
+      });
+
+      if (run.leadId) {
+        await prisma.leadActivity.create({
+          data: {
+            companyId: params.companyId,
+            leadId: run.leadId,
+            actorUserId: params.actorUserId ?? null,
+            activityType: "WORKFLOW_APPROVAL_REQUESTED",
+            summary: `AI Agent workflow step paused for human approval: ${params.node.label}`.slice(0, 295),
+          },
+        });
+      }
+
+      await writeAuditLog({
+        companyId: params.companyId,
+        actorUserId: params.actorUserId ?? null,
+        action: "workflow.ai_approval_requested",
+        resourceType: "workflow_run",
+        resourceId: run.id,
+        metadata: {
+          nodeId: params.node.id,
+          agentType: String(params.node.config.agentType ?? "CUSTOMER_CONVERSATION"),
+          expiresAt: expiresAt.toISOString(),
+        },
+      });
+
+      return { outcome: "WAIT_APPROVAL", nextHandle: "default", nextRunAt: expiresAt };
+    }
+
+    if (sendReply) {
+      const compliance = await runInTenantTransaction(params.companyId, false, async (tx) =>
+        revalidateChannelCompliance(
+          tx,
+          {
+            companyId: params.companyId,
+            leadId: run.leadId,
+            channel: aiChannel,
+            nodeType:
+              aiChannel === "EMAIL"
+                ? "EMAIL_DRAFT_OR_SEND"
+                : aiChannel === "VOICE"
+                  ? "VOICE_START_OUTBOUND_CALL"
+                  : "WHATSAPP_SEND_MESSAGE",
+            config: params.node.config,
+          },
+          params.overrides
+        )
+      );
+      if (!compliance.allowed) {
+        await upsertStep("SKIPPED_COMPLIANCE", {
+          complianceReason: compliance.reason ?? compliance.code ?? "Compliance check failed.",
+          output: { nextHandle: "default", complianceCode: compliance.code, blocked: true },
+        });
+        if (run.leadId) {
+          await prisma.leadActivity.create({
+            data: {
+              companyId: params.companyId,
+              leadId: run.leadId,
+              actorUserId: params.actorUserId ?? null,
+              activityType: "WORKFLOW_ACTION_SKIPPED",
+              summary: `${params.node.label} skipped (${compliance.code}): ${compliance.reason}`.slice(0, 295),
+            },
+          });
+        }
+        return {
+          outcome: "SKIPPED_COMPLIANCE",
+          nextHandle: "default",
+          errorMessage: compliance.reason,
+        };
+      }
+    }
+
+    const { executeWorkflowAiStep } = await import("@/server/services/ai-agent.service");
+    const aiStepOut = await executeWorkflowAiStep({
+      companyId: params.companyId,
+      workflowRunId: run.id,
+      stepIdempotencyKey: stepKey,
+      nodeType: "AI_RUN_AGENT",
+      nodeConfig: params.node.config,
+      leadId: run.leadId,
+      actorUserId: params.actorUserId,
+    });
+    if (!aiStepOut.ok) {
+      await upsertStep("FAILED", { errorMessage: aiStepOut.reason });
+      return { outcome: "FAILED", nextHandle: "default", errorMessage: aiStepOut.reason };
+    }
+    await upsertStep("SUCCEEDED", {
+      output: { nextHandle: "default", idempotencyKey: aiStepOut.idempotencyKey, summary: aiStepOut.summary },
+    });
     return { outcome: "ADVANCE", nextHandle: "default" };
   }
 
