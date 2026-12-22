@@ -11,6 +11,7 @@ import {
 } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
 import { emitAutomationEvent } from "@/server/workflows/events";
+import { searchHybridProperties } from "@/server/ml/hybrid-search";
 import {
   assertAssigneeInCompany,
   normalizePhone,
@@ -1215,7 +1216,7 @@ export async function processNormalizedWhatsAppEvents(params: {
         conv.status !== "OPTED_OUT" &&
         lead.whatsappOptIn;
 
-      const [recentMessages, availableProperties] = shouldRunAi
+      const [recentMessages, hybridAvailable] = shouldRunAi
         ? await Promise.all([
             tx.communicationLog.findMany({
               where: { conversationId: conv.id },
@@ -1223,22 +1224,22 @@ export async function processNormalizedWhatsAppEvents(params: {
               take: 8,
               select: { direction: true, bodyText: true },
             }),
-            tx.property.findMany({
-              where: { companyId, status: "AVAILABLE" },
-              orderBy: { createdAt: "desc" },
-              take: 15,
-              select: {
-                id: true,
-                title: true,
-                location: true,
-                propertyType: true,
-                bhk: true,
-                price: true,
-                status: true,
-              },
+            searchHybridProperties(tx, {
+              companyId,
+              leadId: lead.id,
+              query: msg.text,
+              location: lead.preferredLocation,
+              propertyType: lead.preferredPropertyType,
+              bhk: lead.preferredBhk,
+              budgetMin: lead.budgetMin ? Number(lead.budgetMin) : null,
+              budgetMax: lead.budgetMax ? Number(lead.budgetMax) : null,
+              intent: lead.intent,
+              limit: 15,
+              strictStructuredFilters: false,
             }),
           ])
-        : [[], []];
+        : [[], null];
+      const availableProperties = hybridAvailable ? hybridAvailable.items : [];
 
       return {
         duplicate: false as const,

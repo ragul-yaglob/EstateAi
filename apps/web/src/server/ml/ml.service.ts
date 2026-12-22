@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { runInTenantTransaction } from "@/server/db/prisma";
 import { ServiceError } from "@/server/http/api-response";
-import { AuthContext, assertSameTenant } from "@/server/security/rbac";
+import { AuthContext, assertSameTenant, requirePermission } from "@/server/security/rbac";
 import {
   assertCanAssistLead,
   assertCanManageAiAgents,
@@ -9,6 +9,16 @@ import {
 } from "@/server/ai-agents/security";
 import { buildSanitizedAiAuditMetadata } from "@/server/ai-agents/pii";
 import { writeAuditLog } from "@/server/services/audit.service";
+import {
+  activateVerifiedEmbeddingVersion,
+  getTenantEmbeddingOverview,
+  runTenantEmbeddingBackfillBatch,
+} from "@/server/ml/embedding-backfill";
+import {
+  searchHybridProperties,
+  tryPrepareQueryEmbedding,
+} from "@/server/ml/hybrid-search";
+import { HybridPropertySearchInput } from "@/server/validation/ml";
 import {
   DEFAULT_ML_SNAPSHOT_RETENTION_DAYS,
   extractLeakageSafeLeadFeatures,
@@ -376,3 +386,84 @@ export async function getTenantMlRegistrySummary(ctx: AuthContext, targetCompany
     return { companyId, modelVersions: versions };
   });
 }
+
+/**
+ * Authenticated tenant-scoped hybrid property search for CRM, property catalog, and lead copilot.
+ * Enforces `properties:read`, cross-tenant isolation, SALES_REP assigned-lead check (when leadId passed),
+ * and non-blocking query embedding preparation with FTS+structured fallback.
+ */
+export async function hybridSearchPropertiesForUser(
+  ctx: AuthContext,
+  input: HybridPropertySearchInput
+) {
+  requirePermission(ctx, "properties:read");
+  const companyId = assertSameTenant(ctx, input.companyId ?? ctx.companyId);
+
+  const leadFilterOverride = input.leadId
+    ? await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+        await assertCanAssistLead(tx, ctx, companyId, input.leadId!);
+        return tx.lead.findFirst({
+          where: { id: input.leadId!, companyId },
+          select: {
+            preferredLocation: true,
+            preferredPropertyType: true,
+            preferredBhk: true,
+            budgetMin: true,
+            budgetMax: true,
+            intent: true,
+          },
+        });
+      })
+    : null;
+
+  const effectiveLocation = input.location ?? leadFilterOverride?.preferredLocation ?? null;
+  const effectiveType = input.propertyType ?? leadFilterOverride?.preferredPropertyType ?? null;
+  const effectiveBhk = input.bhk ?? leadFilterOverride?.preferredBhk ?? null;
+  const effectiveBudgetMin =
+    input.budgetMin ?? (leadFilterOverride?.budgetMin ? Number(leadFilterOverride.budgetMin) : null);
+  const effectiveBudgetMax =
+    input.budgetMax ?? (leadFilterOverride?.budgetMax ? Number(leadFilterOverride.budgetMax) : null);
+  const effectiveIntent = input.intent ?? leadFilterOverride?.intent ?? null;
+
+  const queryForEmbed = [
+    input.query ?? "",
+    effectiveLocation ?? "",
+    effectiveType ?? "",
+    effectiveBhk ? `${effectiveBhk} BHK` : "",
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+
+  const vecPrep = await tryPrepareQueryEmbedding({
+    companyId,
+    actorUserId: ctx.userId,
+    isSuperAdmin: ctx.role === "SUPER_ADMIN",
+    scopes: ["PROPERTY"],
+    queryText: queryForEmbed,
+  });
+
+  return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    return searchHybridProperties(tx, {
+      companyId,
+      query: input.query ?? null,
+      queryEmbedding: vecPrep.embedding,
+      leadId: input.leadId ?? null,
+      propertyType: effectiveType,
+      bhk: effectiveBhk,
+      location: effectiveLocation,
+      budgetMin: effectiveBudgetMin,
+      budgetMax: effectiveBudgetMax,
+      intent: effectiveIntent,
+      limit: input.limit,
+      weights: input.weights,
+      fallbackReasonHint: vecPrep.fallbackReason,
+    });
+  });
+}
+
+export {
+  activateVerifiedEmbeddingVersion,
+  getTenantEmbeddingOverview,
+  runTenantEmbeddingBackfillBatch,
+};

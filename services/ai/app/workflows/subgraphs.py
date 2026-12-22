@@ -156,6 +156,11 @@ def _run_recommendation_node(state: RecommendationSubState) -> RecommendationSub
             if float(prop["price"]) <= float(lead["budget_max"]) * 1.1:
                 score += 15
                 reasons.append("Within target budget envelope")
+        for hl in (prop.get("highlights") or []):
+            if isinstance(hl, str) and hl and hl not in reasons:
+                reasons.append(hl)
+        if prop.get("hybrid_score") is not None:
+            score = max(score, min(100, int(round(float(prop["hybrid_score"]) * 100))))
         if not reasons:
             reasons.append("Verified AVAILABLE tenant inventory")
             score = max(score, 20)

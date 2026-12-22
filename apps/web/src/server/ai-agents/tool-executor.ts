@@ -10,6 +10,7 @@ import { writeAuditLog } from "@/server/services/audit.service";
 import { revalidateChannelCompliance } from "@/server/services/workflow-engine.service";
 import { buildSanitizedAiAuditMetadata, redactPii, redactPiiObject } from "@/server/ai-agents/pii";
 import { assertCanAssistLead } from "@/server/ai-agents/security";
+import { searchHybridProperties } from "@/server/ml/hybrid-search";
 import {
   AI_TOOL_ALLOWLIST,
   AiAllowedToolName,
@@ -83,6 +84,8 @@ export async function executeValidatedToolProposal(params: {
   allowedToolsConfig?: string[] | null;
   requireApprovalForWrites?: boolean;
   allowDirectFollowUpWrite?: boolean;
+  queryEmbedding?: number[] | null;
+  searchQueryText?: string | null;
   actorUserIdOverride?: string | null;
   ipAddress?: string | null;
 }): Promise<ExecutedToolResult> {
@@ -298,34 +301,33 @@ export async function executeValidatedToolProposal(params: {
       });
     }
     const f = parsed.data;
-    const props = await tx.property.findMany({
-      where: {
-        companyId,
-        status: "AVAILABLE",
-        ...(f.property_type ? { propertyType: f.property_type } : {}),
-        ...(f.bhk ? { bhk: f.bhk } : {}),
-        ...(f.location ? { location: { contains: f.location, mode: "insensitive" } } : {}),
-        ...(f.budget_max ? { OR: [{ price: null }, { price: { lte: f.budget_max } }] } : {}),
-      },
-      orderBy: { createdAt: "desc" },
-      take: f.limit,
-      select: {
-        id: true,
-        title: true,
-        location: true,
-        propertyType: true,
-        bhk: true,
-        price: true,
-        status: true,
-      },
+    const hybrid = await searchHybridProperties(tx, {
+      companyId,
+      leadId: params.scopedLeadId ?? null,
+      query: params.searchQueryText ?? null,
+      queryEmbedding: params.queryEmbedding ?? null,
+      propertyType: f.property_type ?? null,
+      bhk: f.bhk ?? null,
+      location: f.location ?? null,
+      budgetMax: f.budget_max ?? null,
+      limit: f.limit,
     });
 
     return persistToolRecord("EXECUTED", false, {
-      matchedCount: props.length,
-      properties: props.map((p) => ({
-        ...p,
-        price: p.price ? Number(p.price) : null,
+      matchedCount: hybrid.items.length,
+      properties: hybrid.items.map((p) => ({
+        id: p.id,
+        title: p.title,
+        location: p.location,
+        propertyType: p.propertyType,
+        bhk: p.bhk,
+        price: p.price,
+        status: p.status,
+        hybridScore: p.hybridScore,
+        scoreBreakdown: p.scoreBreakdown,
+        matchReasons: p.matchReasons,
       })),
+      searchDiagnostics: hybrid.diagnostics,
     });
   }
 

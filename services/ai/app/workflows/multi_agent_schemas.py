@@ -53,6 +53,7 @@ class AuthorizedPropertySnapshot(BaseModel):
     price: float | None = None
     status: str = "AVAILABLE"
     highlights: list[str] = Field(default_factory=list)
+    hybrid_score: float | None = None
 
 
 class AuthorizedKnowledgeSnippet(BaseModel):

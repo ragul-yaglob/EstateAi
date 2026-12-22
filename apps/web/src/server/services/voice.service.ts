@@ -10,6 +10,7 @@ import {
 } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
 import { emitAutomationEvent } from "@/server/workflows/events";
+import { searchHybridProperties } from "@/server/ml/hybrid-search";
 import { normalizePhone, resolveCrmScope } from "@/server/services/crm-helpers";
 import { resolveDateRange } from "@/server/validation/dashboard";
 import {
@@ -1064,17 +1065,17 @@ export async function simulateInboundVoiceCall(
   const { canonical: fromPhone, candidates } = buildVoicePhoneCandidates(input.fromNumber);
 
   const setup = await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
-    const [company, agentCfgRaw, availableProperties, existingLead, existingCustomer] =
+    const [company, agentCfgRaw, hybridProperties, existingLead, existingCustomer] =
       await Promise.all([
         tx.company.findUnique({
           where: { id: companyId },
           select: { id: true, name: true, timezone: true },
         }),
         tx.voiceAgentConfig.findUnique({ where: { companyId } }),
-        tx.property.findMany({
-          where: { companyId, status: "AVAILABLE" },
-          orderBy: { createdAt: "desc" },
-          take: 25,
+        searchHybridProperties(tx, {
+          companyId,
+          query: input.initialUtterance ?? null,
+          limit: 25,
         }),
         tx.lead.findFirst({
           where: { companyId, archivedAt: null, phone: { in: candidates } },
@@ -1083,6 +1084,7 @@ export async function simulateInboundVoiceCall(
           where: { companyId, archivedAt: null, phone: { in: candidates } },
         }),
       ]);
+    const availableProperties = hybridProperties.items;
 
     if (!company) {
       throw new ServiceError("COMPANY_NOT_FOUND", "Company not found.", 404);
@@ -1263,21 +1265,40 @@ export async function processVoiceTurn(
       },
       include: {
         turns: { orderBy: { turnIndex: "asc" } },
+        lead: {
+          select: {
+            preferredLocation: true,
+            preferredPropertyType: true,
+            preferredBhk: true,
+            budgetMin: true,
+            budgetMax: true,
+            intent: true,
+          },
+        },
       },
     });
     if (!call) {
       throw new ServiceError("CALL_NOT_FOUND", "Voice call not found or access denied.", 404);
     }
 
-    const [company, agentCfgRaw, availableProperties] = await Promise.all([
+    const [company, agentCfgRaw, hybridProperties] = await Promise.all([
       tx.company.findUnique({ where: { id: scope.companyId }, select: { name: true } }),
       tx.voiceAgentConfig.findUnique({ where: { companyId: scope.companyId } }),
-      tx.property.findMany({
-        where: { companyId: scope.companyId, status: "AVAILABLE" },
-        orderBy: { createdAt: "desc" },
-        take: 25,
+      searchHybridProperties(tx, {
+        companyId: scope.companyId,
+        leadId: call.leadId,
+        query: input.utteranceText ?? null,
+        location: call.lead?.preferredLocation,
+        propertyType: call.lead?.preferredPropertyType,
+        bhk: call.lead?.preferredBhk,
+        budgetMin: call.lead?.budgetMin ? Number(call.lead.budgetMin) : null,
+        budgetMax: call.lead?.budgetMax ? Number(call.lead.budgetMax) : null,
+        intent: call.lead?.intent,
+        limit: 25,
+        strictStructuredFilters: false,
       }),
     ]);
+    const availableProperties = hybridProperties.items;
 
     const agentCfg = agentCfgRaw ?? defaultAgentConfigPayload(scope.companyId);
     let silenceCount = 0;

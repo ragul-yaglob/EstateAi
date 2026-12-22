@@ -251,25 +251,30 @@ def match_available_properties(
     pref_type = merged.get("preferred_property_type")
     pref_bhk = merged.get("preferred_bhk")
 
-    scored: list[tuple[int, dict[str, Any]]] = []
+    scored: list[tuple[float, dict[str, Any]]] = []
     for prop in available_properties:
         if prop.get("status") != "AVAILABLE":
             continue
-        score = 0
+        hybrid_bonus = float(prop.get("hybrid_score") or 0.0) * 4.0
+        score = hybrid_bonus
         if pref_type and prop.get("property_type") == pref_type:
-            score += 3
+            score += 3.0
         if pref_bhk and prop.get("bhk") == pref_bhk:
-            score += 3
+            score += 3.0
         prop_loc = str(prop.get("location") or "").lower()
         if pref_loc and (pref_loc in prop_loc or any(tok in prop_loc for tok in pref_loc.split() if len(tok) > 2)):
-            score += 3
+            score += 3.0
         prop_price = prop.get("price")
         if b_max is not None and prop_price is not None:
             if float(prop_price) <= float(b_max) * 1.1:
-                score += 2
+                score += 2.0
             else:
-                score -= 2
-        if score > 0 or (not pref_type and not pref_loc and not pref_bhk and b_max is None):
+                score -= 2.0
+        if (
+            score > 0
+            or hybrid_bonus >= 1.2
+            or (not pref_type and not pref_loc and not pref_bhk and b_max is None)
+        ):
             scored.append((score, prop))
 
     scored.sort(key=lambda pair: pair[0], reverse=True)

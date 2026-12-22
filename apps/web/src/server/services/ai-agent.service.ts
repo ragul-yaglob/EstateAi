@@ -15,9 +15,13 @@ import {
   deleteKnowledgeDocument,
   ingestKnowledgeDocument,
   listKnowledgeDocuments,
-  retrieveKnowledgeChunks,
   syncAvailablePropertiesToKnowledge,
 } from "@/server/ai-agents/knowledge.service";
+import {
+  retrieveHybridKnowledgeChunks,
+  searchHybridProperties,
+  tryPrepareQueryEmbedding,
+} from "@/server/ml/hybrid-search";
 import {
   buildRedisCheckpointKey,
   DEFAULT_CHECKPOINT_RETENTION_DAYS,
@@ -261,7 +265,8 @@ async function assertWithinDailyRunCap(
 async function loadLeadContextSnapshot(
   tx: Prisma.TransactionClient,
   companyId: string,
-  leadId: string
+  leadId: string,
+  options?: { queryText?: string | null; queryEmbedding?: number[] | null }
 ) {
   const lead = await tx.lead.findFirst({
     where: { id: leadId, companyId, archivedAt: null },
@@ -270,7 +275,7 @@ async function loadLeadContextSnapshot(
     throw new ServiceError("LEAD_NOT_FOUND", "Lead not found or archived.", 404);
   }
 
-  const [repliesCount, outboundCount, answeredCallsCount, voiceDnd, availableProps] =
+  const [repliesCount, outboundCount, answeredCallsCount, voiceDnd, hybridProps] =
     await Promise.all([
       tx.communicationLog.count({
         where: { companyId, leadId: lead.id, direction: "INBOUND" },
@@ -287,19 +292,19 @@ async function loadLeadContextSnapshot(
             select: { id: true },
           })
         : Promise.resolve(null),
-      tx.property.findMany({
-        where: { companyId, status: "AVAILABLE" },
-        orderBy: [{ enquiryCount: "desc" }, { createdAt: "desc" }],
-        take: 20,
-        select: {
-          id: true,
-          title: true,
-          location: true,
-          propertyType: true,
-          bhk: true,
-          price: true,
-          status: true,
-        },
+      searchHybridProperties(tx, {
+        companyId,
+        leadId: lead.id,
+        query: options?.queryText ?? null,
+        queryEmbedding: options?.queryEmbedding ?? null,
+        location: lead.preferredLocation,
+        propertyType: lead.preferredPropertyType,
+        bhk: lead.preferredBhk,
+        budgetMin: lead.budgetMin ? Number(lead.budgetMin) : null,
+        budgetMax: lead.budgetMax ? Number(lead.budgetMax) : null,
+        intent: lead.intent,
+        limit: 20,
+        strictStructuredFilters: false,
       }),
     ]);
 
@@ -332,16 +337,18 @@ async function loadLeadContextSnapshot(
       voice_calls_answered: answeredCallsCount,
       days_since_last_activity: daysSince,
     },
-    availableProperties: availableProps.map((p) => ({
+    availableProperties: hybridProps.items.map((p) => ({
       id: p.id,
       title: p.title,
       location: p.location,
       property_type: p.propertyType,
       bhk: p.bhk,
-      price: p.price ? Number(p.price) : null,
+      price: p.price,
       status: p.status,
-      highlights: [],
+      highlights: p.matchReasons,
+      hybrid_score: p.hybridScore,
     })),
+    searchDiagnostics: hybridProps.diagnostics,
   };
 }
 
@@ -703,8 +710,16 @@ export async function executeSupervisorAgentTurn(
     input.idempotencyKey
   );
 
-  // 1. Validate tenant + SALES_REP lead ownership + load context & acquire idempotency lease
+  // 1. Pre-fetch optional ONNX query embedding outside DB tx, then validate tenant & load context
   const scopedTenantId = assertSameTenant(ctx, input.companyId ?? ctx.companyId);
+  const queryVecPrep = await tryPrepareQueryEmbedding({
+    companyId: scopedTenantId,
+    actorUserId: ctx.userId,
+    isSuperAdmin: ctx.role === "SUPER_ADMIN",
+    scopes: ["PROPERTY", "KNOWLEDGE_CHUNK"],
+    queryText: input.messageText,
+  });
+
   const prep = await runInTenantTransaction(
     scopedTenantId,
     ctx.role === "SUPER_ADMIN",
@@ -747,8 +762,16 @@ export async function executeSupervisorAgentTurn(
 
       const [company, leadCtx, knowledgeSnippets, checkpoint, memories] = await Promise.all([
         tx.company.findUnique({ where: { id: companyId }, select: { name: true } }),
-        loadLeadContextSnapshot(tx, companyId, input.leadId),
-        retrieveKnowledgeChunks(tx, companyId, input.messageText, 3),
+        loadLeadContextSnapshot(tx, companyId, input.leadId, {
+          queryText: input.messageText,
+          queryEmbedding: queryVecPrep.embedding,
+        }),
+        retrieveHybridKnowledgeChunks(tx, {
+          companyId,
+          query: input.messageText,
+          queryEmbedding: queryVecPrep.embedding,
+          limit: 3,
+        }),
         tx.aiConversationCheckpoint.findUnique({
           where: {
             companyId_channel_threadId: {
@@ -862,6 +885,8 @@ export async function executeSupervisorAgentTurn(
         proposal: proposal as ToolCallProposalInput,
         allowedToolsConfig: prep.config.allowedTools,
         requireApprovalForWrites: prep.config.requireApprovalForWrites,
+        queryEmbedding: queryVecPrep.embedding,
+        searchQueryText: input.messageText,
         actorUserIdOverride: persistedActorUserId,
         ipAddress,
       });
@@ -1017,6 +1042,14 @@ export async function simulateAgentTurn(
   ipAddress?: string | null
 ) {
   const scopedTenantId = assertSameTenant(ctx, input.companyId ?? ctx.companyId);
+  const queryVecPrep = await tryPrepareQueryEmbedding({
+    companyId: scopedTenantId,
+    actorUserId: ctx.userId,
+    isSuperAdmin: ctx.role === "SUPER_ADMIN",
+    scopes: ["PROPERTY", "KNOWLEDGE_CHUNK"],
+    queryText: input.messageText,
+  });
+
   const prep = await runInTenantTransaction(
     scopedTenantId,
     ctx.role === "SUPER_ADMIN",
@@ -1024,8 +1057,16 @@ export async function simulateAgentTurn(
       const { companyId } = await assertCanAssistLead(tx, ctx, input.companyId, input.leadId);
       const [company, leadCtx, knowledgeSnippets, config] = await Promise.all([
         tx.company.findUnique({ where: { id: companyId }, select: { name: true } }),
-        loadLeadContextSnapshot(tx, companyId, input.leadId),
-        retrieveKnowledgeChunks(tx, companyId, input.messageText, 3),
+        loadLeadContextSnapshot(tx, companyId, input.leadId, {
+          queryText: input.messageText,
+          queryEmbedding: queryVecPrep.embedding,
+        }),
+        retrieveHybridKnowledgeChunks(tx, {
+          companyId,
+          query: input.messageText,
+          queryEmbedding: queryVecPrep.embedding,
+          limit: 3,
+        }),
         loadEffectiveAgentConfig(tx, companyId, input.agentType),
       ]);
       return {
@@ -1319,7 +1360,11 @@ export async function getSalesIntelligenceBrief(
         .filter(Boolean)
         .join(" ");
       const knowledgeSnippets = kbQuery
-        ? await retrieveKnowledgeChunks(tx, companyId, kbQuery, 3)
+        ? await retrieveHybridKnowledgeChunks(tx, {
+            companyId,
+            query: kbQuery,
+            limit: 3,
+          })
         : [];
 
       return {
@@ -1471,7 +1516,11 @@ export async function queryManagerAssistant(
         where: { companyId, status: "PENDING", dueAt: { lt: now } },
       }),
       tx.workflow.count({ where: { companyId, status: "ACTIVE", archivedAt: null } }),
-      retrieveKnowledgeChunks(tx, companyId, input.question, 4),
+      retrieveHybridKnowledgeChunks(tx, {
+        companyId,
+        query: input.question,
+        limit: 4,
+      }),
     ]);
 
     return {

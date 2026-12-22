@@ -1,0 +1,77 @@
+import { z } from "zod";
+import { PropertyType } from "@prisma/client";
+
+export const HYBRID_WEIGHT_DEFAULTS = {
+  semantic: 0.35,
+  ftsKeyword: 0.2,
+  structuredFit: 0.3,
+  behavioral: 0.15,
+} as const;
+
+export const hybridRankingWeightsSchema = z
+  .object({
+    semantic: z.number().min(0).max(1).default(HYBRID_WEIGHT_DEFAULTS.semantic),
+    ftsKeyword: z.number().min(0).max(1).default(HYBRID_WEIGHT_DEFAULTS.ftsKeyword),
+    structuredFit: z.number().min(0).max(1).default(HYBRID_WEIGHT_DEFAULTS.structuredFit),
+    behavioral: z.number().min(0).max(1).default(HYBRID_WEIGHT_DEFAULTS.behavioral),
+  })
+  .refine(
+    (w) => w.semantic + w.ftsKeyword + w.structuredFit + w.behavioral > 0,
+    "At least one ranking weight must be greater than zero."
+  );
+
+export const hybridPropertySearchSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  query: z.string().trim().max(400).optional(),
+  leadId: z.string().uuid().optional(),
+  propertyType: z.nativeEnum(PropertyType).optional(),
+  bhk: z.coerce.number().int().min(1).max(20).optional(),
+  location: z.string().trim().max(160).optional(),
+  budgetMin: z.coerce.number().min(0).max(10_000_000_000).optional(),
+  budgetMax: z.coerce.number().min(0).max(10_000_000_000).optional(),
+  intent: z.enum(["BUY", "RENT", "INVEST"]).optional(),
+  limit: z.coerce.number().int().min(1).max(25).default(10),
+  weights: hybridRankingWeightsSchema.optional(),
+});
+
+export type HybridPropertySearchInput = z.infer<typeof hybridPropertySearchSchema>;
+
+export const embeddingBackfillSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  scope: z.enum(["PROPERTY", "KNOWLEDGE_CHUNK"]),
+  modelName: z.string().trim().min(2).max(120).default("BAAI/bge-small-en-v1.5"),
+  versionTag: z
+    .string()
+    .trim()
+    .min(2)
+    .max(64)
+    .regex(/^[a-zA-Z0-9._-]+$/, "Invalid embedding versionTag format."),
+  batchSize: z.coerce.number().int().min(1).max(50).default(25),
+  allowDownload: z.boolean().default(false),
+});
+
+export type EmbeddingBackfillInput = z.infer<typeof embeddingBackfillSchema>;
+
+export const activateEmbeddingVersionSchema = z.object({
+  companyId: z.string().uuid().optional(),
+});
+
+export const trainModelRequestSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  modelName: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(/^[a-zA-Z0-9._-]+$/)
+    .default("lead_conversion"),
+});
+
+export const modelLifecycleActionSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  notes: z.string().trim().max(400).optional(),
+});
+
+export const leadPredictSchema = z.object({
+  companyId: z.string().uuid().optional(),
+});

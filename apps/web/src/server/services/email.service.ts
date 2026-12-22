@@ -12,6 +12,7 @@ import {
 } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
 import { emitAutomationEvent } from "@/server/workflows/events";
+import { searchHybridProperties } from "@/server/ml/hybrid-search";
 import { resolveCrmScope } from "@/server/services/crm-helpers";
 import {
   ApproveEmailDraftInput,
@@ -2205,19 +2206,28 @@ export async function processNormalizedEmailEvents(params: {
         return { duplicate: false as const, skipAi: true as const };
       }
 
-      const [recentMessages, availableProperties] = await Promise.all([
+      const [recentMessages, hybridAvailable] = await Promise.all([
         tx.communicationLog.findMany({
           where: { conversationId: conversation.id, channel: "EMAIL" },
           orderBy: { createdAt: "desc" },
           take: 6,
           select: { direction: true, bodyText: true },
         }),
-        tx.property.findMany({
-          where: { companyId, status: "AVAILABLE" },
-          orderBy: { createdAt: "desc" },
-          take: 25,
+        searchHybridProperties(tx, {
+          companyId,
+          leadId: lead.id,
+          query: `${evt.subject ?? ""} ${evt.bodyText ?? ""}`.trim(),
+          location: lead.preferredLocation,
+          propertyType: lead.preferredPropertyType,
+          bhk: lead.preferredBhk,
+          budgetMin: lead.budgetMin ? Number(lead.budgetMin) : null,
+          budgetMax: lead.budgetMax ? Number(lead.budgetMax) : null,
+          intent: lead.intent,
+          limit: 25,
+          strictStructuredFilters: false,
         }),
       ]);
+      const availableProperties = hybridAvailable.items;
 
       return {
         duplicate: false as const,
