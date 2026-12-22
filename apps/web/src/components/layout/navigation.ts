@@ -10,6 +10,7 @@ import {
   Kanban,
   LayoutDashboard,
   Mail,
+  Megaphone,
   MessageSquare,
   PhoneCall,
   Settings,
@@ -108,6 +109,12 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
         href: "/console/workflows",
         icon: GitBranch,
         requiredPermission: "workflows:manage",
+      },
+      {
+        label: "Campaigns",
+        href: "/console/campaigns",
+        icon: Megaphone,
+        requiredPermission: "campaigns:manage",
       },
       {
         label: "AI Agents",

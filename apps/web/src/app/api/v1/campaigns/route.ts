@@ -15,6 +15,7 @@ export async function GET(request: NextRequest) {
       companyId: sp.get("companyId") ?? undefined,
       channel: sp.get("channel") ?? undefined,
       status: sp.get("status") ?? undefined,
+      search: sp.get("search") ?? undefined,
       page: sp.get("page") ?? undefined,
       limit: sp.get("limit") ?? undefined,
     });

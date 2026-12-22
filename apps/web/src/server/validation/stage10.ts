@@ -116,8 +116,70 @@ export const campaignListQuerySchema = z.object({
   companyId: z.string().uuid().optional(),
   channel: z.nativeEnum(CommunicationChannel).optional(),
   status: z.nativeEnum(CampaignStatus).optional(),
+  search: z.string().trim().max(120).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const campaignAudienceFilterSchema = z.object({
+  leadStatuses: z.array(z.string().trim().min(1).max(40)).max(15).optional(),
+  leadSources: z.array(z.string().trim().min(1).max(40)).max(15).optional(),
+  intent: z.enum(["BUY", "RENT", "INVEST"]).optional(),
+  preferredLocation: z.string().trim().max(160).optional(),
+});
+
+export const updateCampaignSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  name: z.string().trim().min(2).max(180).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+  timezone: z.string().trim().min(2).max(64).optional(),
+  scheduledAt: z.string().datetime().nullable().optional(),
+  templateRefType: z.string().trim().max(48).nullable().optional(),
+  templateRefId: z.string().uuid().nullable().optional(),
+  audience: z
+    .object({
+      name: z.string().trim().min(2).max(140),
+      filterJson: z.record(z.unknown()).default({}),
+      includeLeads: z.boolean().default(true),
+      includeCustomers: z.boolean().default(false),
+      requireOptIn: z.boolean().default(true),
+    })
+    .optional(),
+  message: z
+    .object({
+      variantKey: z.string().trim().min(1).max(64).default("default"),
+      subject: z.string().trim().max(240).nullable().optional(),
+      bodyPreview: z.string().trim().min(1).max(2000),
+      templateRefId: z.string().uuid().nullable().optional(),
+      language: z.string().trim().min(2).max(16).default("en"),
+    })
+    .optional(),
+});
+
+export const campaignAudiencePreviewSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  channel: z.nativeEnum(CommunicationChannel),
+  filterJson: campaignAudienceFilterSchema.default({}),
+  includeLeads: z.boolean().default(true),
+  includeCustomers: z.boolean().default(false),
+  requireOptIn: z.boolean().default(true),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+export const materializeRecipientsSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+export const executeSimulatedCampaignSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  batchSize: z.coerce.number().int().min(1).max(50).default(25),
+});
+
+export const campaignRecipientsQuerySchema = z.object({
+  companyId: z.string().uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(25),
 });
 
 export const createCampaignSchema = z.object({
@@ -160,4 +222,9 @@ export type CreateAppointmentInput = z.infer<typeof createAppointmentSchema>;
 export type UpdateAppointmentInput = z.infer<typeof updateAppointmentSchema>;
 export type AppointmentListQuery = z.infer<typeof appointmentListQuerySchema>;
 export type CreateCampaignInput = z.infer<typeof createCampaignSchema>;
+export type UpdateCampaignInput = z.infer<typeof updateCampaignSchema>;
 export type CampaignListQuery = z.infer<typeof campaignListQuerySchema>;
+export type CampaignAudiencePreviewInput = z.infer<typeof campaignAudiencePreviewSchema>;
+export type MaterializeRecipientsInput = z.infer<typeof materializeRecipientsSchema>;
+export type ExecuteSimulatedCampaignInput = z.infer<typeof executeSimulatedCampaignSchema>;
+export type CampaignRecipientsQuery = z.infer<typeof campaignRecipientsQuerySchema>;
