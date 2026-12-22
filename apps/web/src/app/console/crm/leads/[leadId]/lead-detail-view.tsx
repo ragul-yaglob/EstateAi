@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/dialog";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { LeadCopilotDrawer } from "@/components/crm/lead-copilot-drawer";
+import { LeadMlIntelligenceCard } from "@/components/crm/lead-ml-intelligence-card";
 import { ErrorBanner } from "@/components/patterns/error-banner";
 import {
   formatBudgetRange,
@@ -516,6 +517,11 @@ export function LeadDetailView({
       <div className="grid gap-6 lg:grid-cols-3">
         {/* Left column: Contact, Requirements, Property Interests */}
         <div className="min-w-0 space-y-6">
+          <LeadMlIntelligenceCard
+            leadId={lead.id}
+            companyId={companyId}
+            isSuperAdmin={isSuperAdmin}
+          />
           <Panel>
             <PanelHeader>
               <div>

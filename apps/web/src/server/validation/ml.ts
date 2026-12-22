@@ -75,3 +75,53 @@ export const modelLifecycleActionSchema = z.object({
 export const leadPredictSchema = z.object({
   companyId: z.string().uuid().optional(),
 });
+
+export const forecastHorizonSchema = z.union([z.literal(7), z.literal(30), z.literal(90)]);
+
+export const forecastListQuerySchema = z.object({
+  companyId: z.string().uuid().optional(),
+  horizonDays: z.coerce
+    .number()
+    .int()
+    .refine((v) => v === 7 || v === 30 || v === 90, "horizonDays must be 7, 30, or 90.")
+    .optional(),
+});
+
+export const generateForecastSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  horizons: z
+    .array(z.coerce.number().int().refine((v) => v === 7 || v === 30 || v === 90))
+    .min(1)
+    .max(3)
+    .default([7, 30, 90]),
+});
+
+export const monitoringQuerySchema = z.object({
+  companyId: z.string().uuid().optional(),
+});
+
+export const atRiskPredictionsQuerySchema = z.object({
+  companyId: z.string().uuid().optional(),
+  minRisk: z.coerce.number().min(0).max(1).default(0),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const snapshotBackfillSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  batchSize: z.coerce.number().int().min(1).max(100).default(50),
+  mode: z.enum(["ALL", "RESOLVED_ONLY", "ACTIVE_ONLY"]).default("ALL"),
+  labelHorizonDays: z.coerce.number().int().min(7).max(180).default(30),
+  offset: z.coerce.number().int().min(0).max(50000).default(0),
+});
+
+export const batchPredictSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  batchSize: z.coerce.number().int().min(1).max(100).default(25),
+  onlyStaleHours: z.coerce.number().int().min(0).max(720).default(0),
+});
+
+export type GenerateForecastInput = z.infer<typeof generateForecastSchema>;
+export type AtRiskPredictionsQuery = z.infer<typeof atRiskPredictionsQuerySchema>;
+export type SnapshotBackfillInput = z.infer<typeof snapshotBackfillSchema>;
+export type BatchPredictInput = z.infer<typeof batchPredictSchema>;

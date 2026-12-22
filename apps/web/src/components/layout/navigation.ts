@@ -1,6 +1,7 @@
 import {
   Activity,
   Bot,
+  BrainCircuit,
   CalendarCheck2,
   Contact,
   FileText,
@@ -105,6 +106,12 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
         label: "AI Agents",
         href: "/console/ai-agents",
         icon: Bot,
+        requiredPermission: "ai_agents:assist",
+      },
+      {
+        label: "ML Intelligence",
+        href: "/console/ml",
+        icon: BrainCircuit,
         requiredPermission: "ai_agents:assist",
       },
     ],

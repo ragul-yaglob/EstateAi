@@ -467,3 +467,13 @@ export {
   getTenantEmbeddingOverview,
   runTenantEmbeddingBackfillBatch,
 };
+export {
+  generateTenantSalesForecast,
+  getTenantSalesForecasts,
+} from "@/server/ml/forecasting";
+export { getTenantMlMonitoringSummary } from "@/server/ml/monitoring";
+export {
+  listAtRiskLeadPredictions,
+  runTenantBatchLeadPredictions,
+  runTenantFeatureSnapshotBackfill,
+} from "@/server/ml/snapshot-batch";
