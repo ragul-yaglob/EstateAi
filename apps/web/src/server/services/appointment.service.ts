@@ -18,16 +18,172 @@ export function isValidAppointmentTransition(
   return ALLOWED_APPOINTMENT_TRANSITIONS[from].includes(to);
 }
 
+const APPOINTMENT_LIST_INCLUDE = {
+  participants: true,
+  reminders: true,
+  lead: {
+    select: {
+      id: true,
+      fullName: true,
+      status: true,
+      source: true,
+    },
+  },
+  customer: {
+    select: {
+      id: true,
+      fullName: true,
+    },
+  },
+  property: {
+    select: {
+      id: true,
+      title: true,
+      location: true,
+      propertyType: true,
+      bhk: true,
+      status: true,
+    },
+  },
+  assignedToUser: {
+    select: {
+      id: true,
+      fullName: true,
+      role: true,
+    },
+  },
+} satisfies Prisma.AppointmentInclude;
+
+function getTenantDayBoundsUtc(timezone: string, now: Date = new Date()): {
+  startOfDay: Date;
+  endOfDay: Date;
+} {
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+  } catch {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+  }
+  const dateStr = formatter.format(now);
+  const startOfDay = new Date(`${dateStr}T00:00:00.000Z`);
+  // Compute offset difference cleanly for the tenant timezone
+  const localMidnightAsUtc = new Date(
+    now.toLocaleString("en-US", { timeZone: timezone })
+  );
+  const offsetMs = localMidnightAsUtc.getTime() - now.getTime();
+  const adjustedStart = new Date(startOfDay.getTime() - offsetMs);
+  const adjustedEnd = new Date(adjustedStart.getTime() + 24 * 60 * 60 * 1000 - 1);
+  return { startOfDay: adjustedStart, endOfDay: adjustedEnd };
+}
+
+export async function getAppointmentSummary(
+  ctx: AuthContext,
+  targetCompanyId?: string
+) {
+  requirePermission(ctx, "leads:write");
+  const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
+
+  return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    const company = await tx.company.findUnique({
+      where: { id: companyId },
+      select: { timezone: true },
+    });
+    const tz = company?.timezone ?? "Asia/Kolkata";
+    const now = new Date();
+    const { startOfDay, endOfDay } = getTenantDayBoundsUtc(tz, now);
+
+    const baseWhere: Prisma.AppointmentWhereInput = {
+      companyId,
+      ...(ctx.role === "SALES_REP" ? { assignedToUserId: ctx.userId } : {}),
+    };
+
+    const [
+      total,
+      today,
+      upcoming,
+      confirmed,
+      inProgress,
+      completed,
+      cancelled,
+      noShow,
+    ] = await Promise.all([
+      tx.appointment.count({ where: baseWhere }),
+      tx.appointment.count({
+        where: {
+          ...baseWhere,
+          startsAt: { gte: startOfDay, lte: endOfDay },
+          status: { notIn: ["CANCELLED"] },
+        },
+      }),
+      tx.appointment.count({
+        where: {
+          ...baseWhere,
+          startsAt: { gte: now },
+          status: { in: ["SCHEDULED", "CONFIRMED"] },
+        },
+      }),
+      tx.appointment.count({ where: { ...baseWhere, status: "CONFIRMED" } }),
+      tx.appointment.count({ where: { ...baseWhere, status: "IN_PROGRESS" } }),
+      tx.appointment.count({ where: { ...baseWhere, status: "COMPLETED" } }),
+      tx.appointment.count({ where: { ...baseWhere, status: "CANCELLED" } }),
+      tx.appointment.count({ where: { ...baseWhere, status: "NO_SHOW" } }),
+    ]);
+
+    return {
+      companyId,
+      timezone: tz,
+      total,
+      today,
+      upcoming,
+      confirmed,
+      inProgress,
+      completed,
+      cancelled,
+      noShow,
+    };
+  });
+}
+
 export async function listAppointments(ctx: AuthContext, query: AppointmentListQuery) {
   requirePermission(ctx, "leads:write");
   const companyId = assertSameTenant(ctx, query.companyId ?? ctx.companyId);
 
   return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    const searchText = query.search?.trim();
     const where: Prisma.AppointmentWhereInput = {
       companyId,
       ...(query.status ? { status: query.status } : {}),
       ...(query.appointmentType ? { appointmentType: query.appointmentType } : {}),
       ...(query.leadId ? { leadId: query.leadId } : {}),
+      ...(query.fromDate || query.toDate
+        ? {
+            startsAt: {
+              ...(query.fromDate ? { gte: new Date(query.fromDate) } : {}),
+              ...(query.toDate ? { lte: new Date(query.toDate) } : {}),
+            },
+          }
+        : {}),
+      ...(searchText
+        ? {
+            OR: [
+              { title: { contains: searchText, mode: "insensitive" } },
+              { location: { contains: searchText, mode: "insensitive" } },
+              { lead: { fullName: { contains: searchText, mode: "insensitive" } } },
+              { customer: { fullName: { contains: searchText, mode: "insensitive" } } },
+              { property: { title: { contains: searchText, mode: "insensitive" } } },
+            ],
+          }
+        : {}),
       ...(ctx.role === "SALES_REP"
         ? { assignedToUserId: ctx.userId }
         : query.assignedToUserId
@@ -35,18 +191,22 @@ export async function listAppointments(ctx: AuthContext, query: AppointmentListQ
           : {}),
     };
 
+    const orderBy: Prisma.AppointmentOrderByWithRelationInput =
+      query.sortBy === "createdAt"
+        ? { createdAt: query.sortDir }
+        : query.sortBy === "status"
+          ? { status: query.sortDir }
+          : { startsAt: query.sortDir };
+
     const skip = (query.page - 1) * query.limit;
     const [total, items] = await Promise.all([
       tx.appointment.count({ where }),
       tx.appointment.findMany({
         where,
-        orderBy: [{ startsAt: "asc" }],
+        orderBy: [orderBy],
         skip,
         take: query.limit,
-        include: {
-          participants: true,
-          reminders: true,
-        },
+        include: APPOINTMENT_LIST_INCLUDE,
       }),
     ]);
 
@@ -70,9 +230,8 @@ export async function getAppointmentById(
         ...(ctx.role === "SALES_REP" ? { assignedToUserId: ctx.userId } : {}),
       },
       include: {
-        participants: true,
+        ...APPOINTMENT_LIST_INCLUDE,
         statusHistory: { orderBy: { createdAt: "desc" }, take: 25 },
-        reminders: { orderBy: { remindAt: "asc" } },
         activityLogs: { orderBy: { createdAt: "desc" }, take: 25 },
       },
     });
@@ -255,6 +414,16 @@ export async function updateAppointment(
     const rescheduled =
       nextStarts.getTime() !== existing.startsAt.getTime() ||
       nextEnds.getTime() !== existing.endsAt.getTime();
+
+    if (ctx.role !== "SALES_REP" && input.assignedToUserId) {
+      const targetUser = await tx.user.findFirst({
+        where: { id: input.assignedToUserId, companyId },
+        select: { id: true },
+      });
+      if (!targetUser) {
+        throw new ServiceError("ASSIGNEE_NOT_FOUND", "Assigned user not found in tenant.", 404);
+      }
+    }
 
     const updated = await tx.appointment.update({
       where: { id: existing.id },

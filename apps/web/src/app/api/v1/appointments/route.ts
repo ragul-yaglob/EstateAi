@@ -17,6 +17,11 @@ export async function GET(request: NextRequest) {
       appointmentType: sp.get("appointmentType") ?? undefined,
       leadId: sp.get("leadId") ?? undefined,
       assignedToUserId: sp.get("assignedToUserId") ?? undefined,
+      search: sp.get("search") ?? undefined,
+      fromDate: sp.get("fromDate") ?? undefined,
+      toDate: sp.get("toDate") ?? undefined,
+      sortBy: sp.get("sortBy") ?? undefined,
+      sortDir: sp.get("sortDir") ?? undefined,
       page: sp.get("page") ?? undefined,
       limit: sp.get("limit") ?? undefined,
     });

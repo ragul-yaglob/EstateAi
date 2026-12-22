@@ -34,8 +34,13 @@ export const appointmentListQuerySchema = z.object({
   appointmentType: z.nativeEnum(AppointmentType).optional(),
   leadId: z.string().uuid().optional(),
   assignedToUserId: z.string().uuid().optional(),
+  search: z.string().trim().max(120).optional(),
+  fromDate: z.string().datetime().optional(),
+  toDate: z.string().datetime().optional(),
+  sortBy: z.enum(["startsAt", "createdAt", "status"]).default("startsAt"),
+  sortDir: z.enum(["asc", "desc"]).default("asc"),
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
 export const createAppointmentSchema = z
