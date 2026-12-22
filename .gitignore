@@ -11,11 +11,13 @@ apps/web/tsconfig.tsbuildinfo
 
 # Python
 services/ai/.venv/
+services/ai/artifacts/
 services/ai/__pycache__/
 **/__pycache__/
 *.py[cod]
 .pytest_cache/
 .coverage
+celerybeat-schedule*
 
 # Environment & Secrets
 .env

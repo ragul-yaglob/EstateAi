@@ -1,7 +1,9 @@
-# Heavy ML / Voice dependencies installed when enabling Stage 6 (Voice) & Stage 9 (ML)
-sentence-transformers>=3.3.1
-scikit-learn>=1.6.0
-xgboost>=2.1.3
-torch>=2.5.1
-openai-whisper>=20240930
-piper-tts>=1.2.0
+# Stage 9 CPU-Only ML & ONNX Embeddings Stack (Python 3.13 verified, no PyTorch / CUDA / Sentence-Transformers)
+scikit-learn==1.10.0
+lightgbm==4.7.0
+onnxruntime==1.32.0
+fastembed==0.10.0
+numpy==2.5.5
+scipy==1.18.1
+pandas==3.1.2
+joblib==1.6.0

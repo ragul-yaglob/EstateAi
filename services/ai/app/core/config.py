@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     embedding_model_name: str = Field(
         default="sentence-transformers/all-MiniLM-L6-v2"
     )
+    ml_artifact_dir: str = Field(default="./artifacts/models")
+    ml_embedding_cache_dir: str = Field(default="./artifacts/onnx_cache")
+    ml_embedding_model_name: str = Field(default="BAAI/bge-small-en-v1.5")
+    ml_embedding_version_tag: str = Field(default="2026.12.1-onnx-q")
+    ml_training_timeout_seconds: float = Field(default=60.0)
+    ml_max_training_rows: int = Field(default=5000)
+    ml_max_embedding_batch: int = Field(default=50)
+    ml_max_request_bytes: int = Field(default=4 * 1024 * 1024)
     web_app_url: str = Field(default="http://127.0.0.1:3000")
     workflow_dispatch_timeout_seconds: float = Field(default=10.0)
 

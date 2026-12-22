@@ -4,6 +4,7 @@ import type {
   AiPredictionCalibration,
   Prisma,
 } from "@prisma/client";
+import { writeAuditLog } from "@/server/services/audit.service";
 
 export const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
 
@@ -255,4 +256,276 @@ export async function listTenantModelVersions(
     },
     orderBy: [{ modelName: "asc" }, { versionNumber: "desc" }],
   });
+}
+
+export async function getActiveModelVersion(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  modelName = "lead_conversion"
+) {
+  return tx.aiModelVersion.findFirst({
+    where: {
+      companyId,
+      modelName,
+      isActive: true,
+      status: "ACTIVE",
+    },
+  });
+}
+
+export interface PythonTrainResultShape {
+  model_family?: "SKLEARN_LINEAR_JSON_V1" | "LIGHTGBM_TEXT_V1" | null;
+  outcome:
+    | "INSUFFICIENT_DATA"
+    | "REJECTED_INSUFFICIENT_EVIDENCE"
+    | "REJECTED_VALIDATION"
+    | "PRELIMINARY_CANDIDATE"
+    | "VALIDATED";
+  eligible_for_promotion: boolean;
+  feature_schema_version: string;
+  artifact_key?: string | null;
+  artifact_sha256?: string | null;
+  artifact_size_bytes?: number | null;
+  schema_metadata: Record<string, unknown>;
+  validation: {
+    total_samples: { total: number; positive: number; negative: number };
+    calibration_split?: { total: number; positive: number; negative: number } | null;
+    holdout_split?: { total: number; positive: number; negative: number } | null;
+    roc_auc?: number | null;
+    roc_auc_ci_low?: number | null;
+    roc_auc_ci_high?: number | null;
+    pr_auc?: number | null;
+    pr_auc_ci_low?: number | null;
+    pr_auc_ci_high?: number | null;
+    holdout_prevalence?: number | null;
+    pr_auc_normalized_gain?: number | null;
+    brier_score?: number | null;
+    deterministic_brier_score?: number | null;
+    active_model_brier_score?: number | null;
+    ece?: number | null;
+    lift_top_20?: number | null;
+    rejection_reasons: string[];
+  };
+}
+
+export async function registerPythonTrainedModelCandidate(
+  tx: Prisma.TransactionClient,
+  input: {
+    companyId: string;
+    modelName?: string;
+    trainResult: PythonTrainResultShape;
+  }
+) {
+  const modelName = input.modelName ?? "lead_conversion";
+  const t = input.trainResult;
+
+  if (t.artifact_key && !validateSafeArtifactStoragePath(t.artifact_key)) {
+    throw new Error("INVALID_ARTIFACT_PATH: Model artifact path must be normalized and relative.");
+  }
+  if (t.artifact_sha256 && !SHA256_HEX_REGEX.test(t.artifact_sha256)) {
+    throw new Error("INVALID_ARTIFACT_SHA256: Artifact SHA-256 digest must be 64 lowercase hex characters.");
+  }
+
+  const latest = await tx.aiModelVersion.findFirst({
+    where: { companyId: input.companyId, modelName },
+    orderBy: { versionNumber: "desc" },
+    select: { versionNumber: true },
+  });
+  const nextVersion = (latest?.versionNumber ?? 0) + 1;
+
+  const dbStatus: AiMlModelStatus =
+    t.outcome === "INSUFFICIENT_DATA" || t.outcome === "REJECTED_INSUFFICIENT_EVIDENCE"
+      ? "INSUFFICIENT_DATA"
+      : t.outcome === "REJECTED_VALIDATION"
+        ? "REJECTED"
+        : "CANDIDATE";
+
+  const dbCalibration: AiPredictionCalibration =
+    t.outcome === "VALIDATED"
+      ? "VALIDATED"
+      : t.outcome === "PRELIMINARY_CANDIDATE"
+        ? "PRELIMINARY"
+        : "INSUFFICIENT_DATA";
+
+  const modelFamily: AiMlModelFamily =
+    t.model_family === "LIGHTGBM_TEXT_V1" ? "LIGHTGBM_TEXT_V1" : "SKLEARN_LINEAR_JSON_V1";
+
+  return tx.aiModelVersion.create({
+    data: {
+      companyId: input.companyId,
+      modelName,
+      modelFamily,
+      versionNumber: nextVersion,
+      status: dbStatus,
+      calibrationTier: dbCalibration,
+      isActive: false,
+      featureSchemaVersion: t.feature_schema_version,
+      artifactPath: t.artifact_key ?? null,
+      artifactSha256: t.artifact_sha256 ?? null,
+      artifactSizeBytes:
+        t.artifact_size_bytes !== undefined && t.artifact_size_bytes !== null
+          ? BigInt(t.artifact_size_bytes)
+          : null,
+      trainingSampleCount: t.validation.total_samples.total,
+      positiveSampleCount: t.validation.total_samples.positive,
+      negativeSampleCount: t.validation.total_samples.negative,
+      validationSampleCount: t.validation.calibration_split?.total ?? 0,
+      holdoutSampleCount: t.validation.holdout_split?.total ?? 0,
+      holdoutPositiveCount: t.validation.holdout_split?.positive ?? 0,
+      holdoutNegativeCount: t.validation.holdout_split?.negative ?? 0,
+      metricsJson: {
+        outcome: t.outcome,
+        eligibleForPromotion: t.eligible_for_promotion,
+        rocAuc: t.validation.roc_auc ?? null,
+        rocAucCiLow: t.validation.roc_auc_ci_low ?? null,
+        rocAucCiHigh: t.validation.roc_auc_ci_high ?? null,
+        prAuc: t.validation.pr_auc ?? null,
+        prAucCiLow: t.validation.pr_auc_ci_low ?? null,
+        prAucCiHigh: t.validation.pr_auc_ci_high ?? null,
+        holdoutPrevalence: t.validation.holdout_prevalence ?? null,
+        prAucNormalizedGain: t.validation.pr_auc_normalized_gain ?? null,
+        brierScore: t.validation.brier_score ?? null,
+        deterministicBrierScore: t.validation.deterministic_brier_score ?? null,
+        activeModelBrierScore: t.validation.active_model_brier_score ?? null,
+        ece: t.validation.ece ?? null,
+        liftTop20: t.validation.lift_top_20 ?? null,
+        rejectionReasons: t.validation.rejection_reasons,
+      } as Prisma.InputJsonValue,
+      featureSchemaJson: t.schema_metadata as Prisma.InputJsonValue,
+      trainedAt: new Date(),
+    },
+  });
+}
+
+export async function activateValidatedModelVersion(
+  tx: Prisma.TransactionClient,
+  input: {
+    companyId: string;
+    modelVersionId: string;
+    actorUserId: string;
+    promotionNotes?: string;
+    ipAddress?: string | null;
+  }
+) {
+  const candidate = await tx.aiModelVersion.findFirst({
+    where: { id: input.modelVersionId, companyId: input.companyId },
+  });
+  if (!candidate) {
+    throw new Error("MODEL_VERSION_NOT_FOUND");
+  }
+  if (candidate.calibrationTier !== "VALIDATED" || candidate.status !== "CANDIDATE") {
+    throw new Error("MODEL_NOT_ELIGIBLE_FOR_PROMOTION");
+  }
+  if (!candidate.artifactPath || !candidate.artifactSha256) {
+    throw new Error("MODEL_ARTIFACT_INTEGRITY_MISSING");
+  }
+
+  const now = new Date();
+  await tx.aiModelVersion.updateMany({
+    where: {
+      companyId: input.companyId,
+      modelName: candidate.modelName,
+      isActive: true,
+    },
+    data: {
+      isActive: false,
+      status: "ROLLED_BACK",
+      rolledBackAt: now,
+    },
+  });
+
+  const activated = await tx.aiModelVersion.update({
+    where: { id: candidate.id },
+    data: {
+      isActive: true,
+      status: "ACTIVE",
+      promotedAt: now,
+      promotionNotes: input.promotionNotes ?? null,
+    },
+  });
+
+  await writeAuditLog(
+    {
+      companyId: input.companyId,
+      actorUserId: input.actorUserId,
+      action: "ai_model.promoted",
+      resourceType: "ai_model_version",
+      resourceId: activated.id,
+      metadata: {
+        modelName: activated.modelName,
+        versionNumber: activated.versionNumber,
+        modelFamily: activated.modelFamily,
+      },
+      ipAddress: input.ipAddress,
+    },
+    tx
+  );
+
+  return activated;
+}
+
+export async function rollbackValidatedModelVersion(
+  tx: Prisma.TransactionClient,
+  input: {
+    companyId: string;
+    targetModelVersionId: string;
+    actorUserId: string;
+    reason?: string;
+    ipAddress?: string | null;
+  }
+) {
+  const target = await tx.aiModelVersion.findFirst({
+    where: { id: input.targetModelVersionId, companyId: input.companyId },
+  });
+  if (!target) {
+    throw new Error("TARGET_MODEL_NOT_FOUND");
+  }
+  if (target.calibrationTier !== "VALIDATED" || !target.artifactPath || !target.artifactSha256) {
+    throw new Error("TARGET_MODEL_NOT_VALIDATED");
+  }
+
+  const now = new Date();
+  await tx.aiModelVersion.updateMany({
+    where: {
+      companyId: input.companyId,
+      modelName: target.modelName,
+      isActive: true,
+      id: { not: target.id },
+    },
+    data: {
+      isActive: false,
+      status: "ROLLED_BACK",
+      rolledBackAt: now,
+    },
+  });
+
+  const restored = await tx.aiModelVersion.update({
+    where: { id: target.id },
+    data: {
+      isActive: true,
+      status: "ACTIVE",
+      promotedAt: now,
+      rolledBackAt: null,
+      promotionNotes: input.reason ?? "Rolled back by administrator.",
+    },
+  });
+
+  await writeAuditLog(
+    {
+      companyId: input.companyId,
+      actorUserId: input.actorUserId,
+      action: "ai_model.rolled_back",
+      resourceType: "ai_model_version",
+      resourceId: restored.id,
+      metadata: {
+        modelName: restored.modelName,
+        versionNumber: restored.versionNumber,
+        reason: input.reason ?? "operator_rollback",
+      },
+      ipAddress: input.ipAddress,
+    },
+    tx
+  );
+
+  return restored;
 }
