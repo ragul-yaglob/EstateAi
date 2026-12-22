@@ -108,9 +108,11 @@ export function LeadMlIntelligenceCard({
             )}
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge variant={pred.calibrationTier === "VALIDATED" ? "success" : "neutral"}>
-                {pred.calibrationTier}
+                Tier: {pred.calibrationTier}
               </Badge>
-              <Badge variant="neutral">{pred.priorityBand}</Badge>
+              {pred.priorityBand !== pred.calibrationTier && (
+                <Badge variant="neutral">Priority: {pred.priorityBand}</Badge>
+              )}
               {typeof pred.dropOffRiskScore === "number" && (
                 <Badge
                   variant={

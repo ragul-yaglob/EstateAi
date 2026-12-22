@@ -59,13 +59,13 @@ function tierBadgeVariant(tier: string): "success" | "warning" | "neutral" | "da
 export function MlWorkspace({
   companyId,
   companyName,
-  role,
   canManage,
   canInsights,
   isSuperAdmin,
 }: MlWorkspaceProps) {
   const defaultTab: MlTabKey = canInsights ? "overview" : "embeddings";
   const [activeTab, setActiveTab] = React.useState<MlTabKey>(defaultTab);
+  const tabRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
@@ -159,6 +159,11 @@ export function MlWorkspace({
 
   React.useEffect(() => {
     void loadTabData(activeTab);
+    tabRefs.current[activeTab]?.scrollIntoView({
+      inline: "nearest",
+      block: "nearest",
+      behavior: "smooth",
+    });
   }, [activeTab, loadTabData]);
 
   async function runPost(actionKey: string, url: string, body: Record<string, unknown>, onDone: (data: unknown) => void) {
@@ -199,7 +204,6 @@ export function MlWorkspace({
         description={`Tenant-isolated CPU ML registry, hybrid pgvector search, honest sales forecasts, and drift monitoring for ${companyName}.`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="neutral">{role}</Badge>
             <Button
               type="button"
               variant="secondary"
@@ -231,6 +235,9 @@ export function MlWorkspace({
             return (
               <button
                 key={tab.key}
+                ref={(el) => {
+                  tabRefs.current[tab.key] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={selected}
@@ -548,6 +555,12 @@ export function MlWorkspace({
                     <span className="text-amber-700">Fallback: {searchDiag.fallbackReason}</span>
                   )}
                 </div>
+              )}
+
+              {searchDiag && searchItems.length === 0 && (
+                <p className="py-3 text-center text-xs text-slate-500">
+                  No matching AVAILABLE properties found for this query.
+                </p>
               )}
 
               {searchItems.length > 0 && (
