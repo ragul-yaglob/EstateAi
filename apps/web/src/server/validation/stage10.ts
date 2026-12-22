@@ -1,0 +1,158 @@
+import { z } from "zod";
+import {
+  AppointmentParticipantRole,
+  AppointmentStatus,
+  AppointmentType,
+  CampaignStatus,
+  CommunicationChannel,
+} from "@prisma/client";
+
+export const ALLOWED_APPOINTMENT_TRANSITIONS: Record<AppointmentStatus, readonly AppointmentStatus[]> = {
+  SCHEDULED: ["CONFIRMED", "IN_PROGRESS", "CANCELLED", "NO_SHOW"],
+  CONFIRMED: ["IN_PROGRESS", "COMPLETED", "CANCELLED", "NO_SHOW"],
+  IN_PROGRESS: ["COMPLETED", "CANCELLED", "NO_SHOW"],
+  COMPLETED: [],
+  CANCELLED: [],
+  NO_SHOW: [],
+};
+
+export const ALLOWED_CAMPAIGN_TRANSITIONS: Record<CampaignStatus, readonly CampaignStatus[]> = {
+  DRAFT: ["PENDING_APPROVAL", "CANCELLED"],
+  PENDING_APPROVAL: ["APPROVED", "DRAFT", "CANCELLED"],
+  APPROVED: ["SCHEDULED", "CANCELLED"],
+  SCHEDULED: ["RUNNING", "PAUSED", "CANCELLED"],
+  RUNNING: ["PAUSED", "COMPLETED", "CANCELLED", "FAILED"],
+  PAUSED: ["RUNNING", "CANCELLED"],
+  FAILED: ["DRAFT", "CANCELLED"],
+  COMPLETED: [],
+  CANCELLED: [],
+};
+
+export const appointmentListQuerySchema = z.object({
+  companyId: z.string().uuid().optional(),
+  status: z.nativeEnum(AppointmentStatus).optional(),
+  appointmentType: z.nativeEnum(AppointmentType).optional(),
+  leadId: z.string().uuid().optional(),
+  assignedToUserId: z.string().uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const createAppointmentSchema = z
+  .object({
+    companyId: z.string().uuid().optional(),
+    idempotencyKey: z.string().trim().min(4).max(180).optional(),
+    title: z.string().trim().min(2).max(200),
+    description: z.string().trim().max(2000).optional(),
+    appointmentType: z.nativeEnum(AppointmentType).default("PROPERTY_SITE_VISIT"),
+    leadId: z.string().uuid().optional(),
+    customerId: z.string().uuid().optional(),
+    propertyId: z.string().uuid().optional(),
+    assignedToUserId: z.string().uuid().optional(),
+    startsAt: z.string().datetime(),
+    endsAt: z.string().datetime(),
+    timezone: z.string().trim().min(2).max(64).default("Asia/Kolkata"),
+    location: z.string().trim().max(240).optional(),
+    meetingUrl: z.string().url().max(500).optional(),
+    participants: z
+      .array(
+        z.object({
+          participantRole: z.nativeEnum(AppointmentParticipantRole).default("GUEST"),
+          userId: z.string().uuid().optional(),
+          leadId: z.string().uuid().optional(),
+          customerId: z.string().uuid().optional(),
+          displayName: z.string().trim().min(1).max(140),
+        })
+      )
+      .max(20)
+      .optional(),
+    reminders: z
+      .array(
+        z.object({
+          channel: z.nativeEnum(CommunicationChannel).default("WHATSAPP"),
+          remindAt: z.string().datetime(),
+        })
+      )
+      .max(5)
+      .optional(),
+  })
+  .refine((v) => new Date(v.endsAt).getTime() > new Date(v.startsAt).getTime(), {
+    message: "endsAt must be after startsAt.",
+    path: ["endsAt"],
+  });
+
+export const updateAppointmentSchema = z
+  .object({
+    companyId: z.string().uuid().optional(),
+    title: z.string().trim().min(2).max(200).optional(),
+    description: z.string().trim().max(2000).nullable().optional(),
+    location: z.string().trim().max(240).nullable().optional(),
+    meetingUrl: z.string().url().max(500).nullable().optional(),
+    assignedToUserId: z.string().uuid().nullable().optional(),
+    startsAt: z.string().datetime().optional(),
+    endsAt: z.string().datetime().optional(),
+    timezone: z.string().trim().min(2).max(64).optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .refine(
+    (v) =>
+      !(v.startsAt && v.endsAt) ||
+      new Date(v.endsAt).getTime() > new Date(v.startsAt).getTime(),
+    { message: "endsAt must be after startsAt.", path: ["endsAt"] }
+  );
+
+export const transitionAppointmentStatusSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  status: z.nativeEnum(AppointmentStatus),
+  reason: z.string().trim().max(500).optional(),
+});
+
+export const campaignListQuerySchema = z.object({
+  companyId: z.string().uuid().optional(),
+  channel: z.nativeEnum(CommunicationChannel).optional(),
+  status: z.nativeEnum(CampaignStatus).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const createCampaignSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  idempotencyKey: z.string().trim().min(4).max(180).optional(),
+  name: z.string().trim().min(2).max(180),
+  description: z.string().trim().max(2000).optional(),
+  channel: z.nativeEnum(CommunicationChannel),
+  timezone: z.string().trim().min(2).max(64).default("Asia/Kolkata"),
+  scheduledAt: z.string().datetime().optional(),
+  templateRefType: z.string().trim().max(48).optional(),
+  templateRefId: z.string().uuid().optional(),
+  audience: z
+    .object({
+      name: z.string().trim().min(2).max(140),
+      filterJson: z.record(z.unknown()).default({}),
+      includeLeads: z.boolean().default(true),
+      includeCustomers: z.boolean().default(false),
+      requireOptIn: z.boolean().default(true),
+    })
+    .optional(),
+  message: z
+    .object({
+      variantKey: z.string().trim().min(1).max(64).default("default"),
+      subject: z.string().trim().max(240).optional(),
+      bodyPreview: z.string().trim().min(1).max(2000),
+      templateRefId: z.string().uuid().optional(),
+      language: z.string().trim().min(2).max(16).default("en"),
+    })
+    .optional(),
+});
+
+export const transitionCampaignStatusSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  status: z.nativeEnum(CampaignStatus),
+  notes: z.string().trim().max(500).optional(),
+});
+
+export type CreateAppointmentInput = z.infer<typeof createAppointmentSchema>;
+export type UpdateAppointmentInput = z.infer<typeof updateAppointmentSchema>;
+export type AppointmentListQuery = z.infer<typeof appointmentListQuerySchema>;
+export type CreateCampaignInput = z.infer<typeof createCampaignSchema>;
+export type CampaignListQuery = z.infer<typeof campaignListQuerySchema>;

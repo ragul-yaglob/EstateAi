@@ -428,6 +428,60 @@ enum AiPredictionCalibration {
   VALIDATED
 }
 
+enum AppointmentType {
+  CUSTOMER_MEETING
+  PROPERTY_SITE_VISIT
+  ONLINE_MEETING
+  OFFICE_MEETING
+}
+
+enum AppointmentStatus {
+  SCHEDULED
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum AppointmentParticipantRole {
+  ORGANIZER
+  HOST_REP
+  CUSTOMER
+  LEAD
+  GUEST
+}
+
+enum AppointmentReminderStatus {
+  PENDING
+  SCHEDULED
+  CANCELLED
+  SENT
+  FAILED
+}
+
+enum CampaignStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  SCHEDULED
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+enum CampaignRecipientStatus {
+  PENDING
+  ELIGIBLE
+  SUPPRESSED
+  SENT
+  DELIVERED
+  FAILED
+  CANCELLED
+}
+
 model Company {
   id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name         String        @db.VarChar(160)
@@ -483,6 +537,18 @@ model Company {
   aiModelVersions           AiModelVersion[]
   aiLeadPredictions         AiLeadPrediction[]
   aiSalesForecasts          AiSalesForecast[]
+  appointments              Appointment[]
+  appointmentParticipants   AppointmentParticipant[]
+  appointmentStatusHistory  AppointmentStatusHistory[]
+  appointmentReminders      AppointmentReminder[]
+  appointmentActivityLogs   AppointmentActivityLog[]
+  campaigns                 Campaign[]
+  campaignAudiences         CampaignAudience[]
+  campaignRecipients        CampaignRecipient[]
+  campaignMessages          CampaignMessage[]
+  campaignExecutionHistory  CampaignExecutionHistory[]
+  campaignApprovals         CampaignApproval[]
+  campaignPerformanceEvents CampaignPerformanceEvent[]
 
   @@map("companies")
 }
@@ -519,6 +585,10 @@ model User {
   reconciledDispatches   WorkflowActionDispatch[] @relation("WorkflowDispatchReconciler")
   createdKnowledgeDocs   AiKnowledgeDocument[]    @relation("AiKnowledgeDocCreator")
   aiAgentRuns            AiAgentRun[]             @relation("AiAgentRunActor")
+  assignedAppointments   Appointment[]            @relation("AppointmentAssignee")
+  createdAppointments    Appointment[]            @relation("AppointmentCreator")
+  createdUnifiedCampaigns Campaign[]              @relation("UnifiedCampaignCreator")
+  updatedUnifiedCampaigns Campaign[]              @relation("UnifiedCampaignUpdater")
 
   @@index([companyId, role, status], map: "idx_users_company_role_status")
   @@map("users")
@@ -613,7 +683,11 @@ model Customer {
   conversations  Conversation[]
   voiceCallLogs  VoiceCallLog[]
   workflowRuns   WorkflowRun[]
+  appointments   Appointment[]
+  appointmentParticipants AppointmentParticipant[]
+  campaignRecipients      CampaignRecipient[]
 
+  @@unique([companyId, id], map: "uq_customers_company_id")
   @@index([companyId, createdAt(sort: Desc)], map: "idx_customers_company_created")
   @@index([companyId, email], map: "idx_customers_company_email")
   @@index([companyId, phone], map: "idx_customers_company_phone")
@@ -638,6 +712,7 @@ model Property {
   leadInterests      LeadPropertyInterest[]
   knowledgeDocuments AiKnowledgeDocument[]
   propertyEmbeddings AiPropertyEmbedding[]
+  appointments       Appointment[]
 
   @@unique([companyId, id], map: "uq_properties_company_id")
   @@index([companyId, status, createdAt(sort: Desc)], map: "idx_properties_company_status")
@@ -702,6 +777,9 @@ model Lead {
   aiLeadScores       AiLeadScore[]
   mlFeatureSnapshots AiLeadFeatureSnapshot[]
   mlPredictions      AiLeadPrediction[]
+  appointments       Appointment[]
+  appointmentParticipants AppointmentParticipant[]
+  campaignRecipients      CampaignRecipient[]
 
   @@unique([companyId, id], map: "uq_leads_company_id")
   @@index([companyId, createdAt(sort: Desc)], map: "idx_leads_company_created")
@@ -1750,4 +1828,300 @@ model AiSalesForecast {
   @@index([companyId, horizonDays, generatedAt(sort: Desc)], map: "idx_ai_sales_forecasts_company_horizon")
   @@index([expiresAt], map: "idx_ai_sales_forecasts_expires")
   @@map("ai_sales_forecasts")
+}
+
+// ============================================================================
+// Stage 10 — Phase 1: Appointments & Unified Campaigns Foundation
+// ============================================================================
+
+model Appointment {
+  id                  String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String            @map("company_id") @db.Uuid
+  idempotencyKey      String?           @map("idempotency_key") @db.VarChar(180)
+  title               String            @db.VarChar(200)
+  description         String?           @db.VarChar(2000)
+  appointmentType     AppointmentType   @default(PROPERTY_SITE_VISIT) @map("appointment_type")
+  status              AppointmentStatus @default(SCHEDULED)
+  leadId              String?           @map("lead_id") @db.Uuid
+  customerId          String?           @map("customer_id") @db.Uuid
+  propertyId          String?           @map("property_id") @db.Uuid
+  assignedToUserId    String?           @map("assigned_to_user_id") @db.Uuid
+  createdByUserId     String?           @map("created_by_user_id") @db.Uuid
+  startsAt            DateTime          @map("starts_at") @db.Timestamptz(6)
+  endsAt              DateTime          @map("ends_at") @db.Timestamptz(6)
+  timezone            String            @default("Asia/Kolkata") @db.VarChar(64)
+  location            String?           @db.VarChar(240)
+  meetingUrl          String?           @map("meeting_url") @db.VarChar(500)
+  rescheduleCount     Int               @default(0) @map("reschedule_count")
+  rescheduledFromId   String?           @map("rescheduled_from_id") @db.Uuid
+  cancelReason        String?           @map("cancel_reason") @db.VarChar(500)
+  cancelledAt         DateTime?         @map("cancelled_at") @db.Timestamptz(6)
+  completedAt         DateTime?         @map("completed_at") @db.Timestamptz(6)
+  metadataJson        Json              @default("{}") @map("metadata_json")
+  createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company        Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead           Lead?                      @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  customer       Customer?                  @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  property       Property?                  @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  assignedToUser User?                      @relation("AppointmentAssignee", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  createdByUser  User?                      @relation("AppointmentCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  participants   AppointmentParticipant[]
+  statusHistory  AppointmentStatusHistory[]
+  reminders      AppointmentReminder[]
+  activityLogs   AppointmentActivityLog[]
+
+  @@unique([companyId, id], map: "uq_appointments_company_id")
+  @@unique([companyId, idempotencyKey], map: "uq_appointments_company_idempotency")
+  @@index([companyId, status, startsAt], map: "idx_appointments_company_status_start")
+  @@index([companyId, assignedToUserId, startsAt], map: "idx_appointments_company_assignee_start")
+  @@index([companyId, leadId], map: "idx_appointments_company_lead")
+  @@map("appointments")
+}
+
+model AppointmentParticipant {
+  id              String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String                     @map("company_id") @db.Uuid
+  appointmentId   String                     @map("appointment_id") @db.Uuid
+  participantRole AppointmentParticipantRole @default(GUEST) @map("participant_role")
+  userId          String?                    @map("user_id") @db.Uuid
+  leadId          String?                    @map("lead_id") @db.Uuid
+  customerId      String?                    @map("customer_id") @db.Uuid
+  displayName     String                     @map("display_name") @db.VarChar(140)
+  rsvpStatus      String                     @default("PENDING") @map("rsvp_status") @db.VarChar(24)
+  createdAt       DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company     Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  lead        Lead?       @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  customer    Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, appointmentId], map: "idx_appointment_participants_appt")
+  @@map("appointment_participants")
+}
+
+model AppointmentStatusHistory {
+  id              String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String             @map("company_id") @db.Uuid
+  appointmentId   String             @map("appointment_id") @db.Uuid
+  fromStatus      AppointmentStatus? @map("from_status")
+  toStatus        AppointmentStatus  @map("to_status")
+  changedByUserId String?            @map("changed_by_user_id") @db.Uuid
+  reason          String?            @db.VarChar(500)
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company     Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, appointmentId, createdAt(sort: Desc)], map: "idx_appointment_status_hist_appt")
+  @@map("appointment_status_history")
+}
+
+model AppointmentReminder {
+  id            String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String                    @map("company_id") @db.Uuid
+  appointmentId String                    @map("appointment_id") @db.Uuid
+  channel       CommunicationChannel      @default(WHATSAPP)
+  remindAt      DateTime                  @map("remind_at") @db.Timestamptz(6)
+  timezone      String                    @default("Asia/Kolkata") @db.VarChar(64)
+  status        AppointmentReminderStatus @default(PENDING)
+  workflowRunId String?                   @map("workflow_run_id") @db.Uuid
+  createdAt     DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company     Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, status, remindAt], map: "idx_appointment_reminders_company_due")
+  @@map("appointment_reminders")
+}
+
+model AppointmentActivityLog {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  appointmentId String   @map("appointment_id") @db.Uuid
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  activityType  String   @map("activity_type") @db.VarChar(64)
+  summary       String   @db.VarChar(500)
+  metadataJson  Json     @default("{}") @map("metadata_json")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company     Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, appointmentId, createdAt(sort: Desc)], map: "idx_appointment_activity_logs_appt")
+  @@map("appointment_activity_logs")
+}
+
+model Campaign {
+  id                    String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId             String               @map("company_id") @db.Uuid
+  idempotencyKey        String?              @map("idempotency_key") @db.VarChar(180)
+  name                  String               @db.VarChar(180)
+  description           String?              @db.VarChar(2000)
+  channel               CommunicationChannel
+  status                CampaignStatus       @default(DRAFT)
+  timezone              String               @default("Asia/Kolkata") @db.VarChar(64)
+  scheduledAt           DateTime?            @map("scheduled_at") @db.Timestamptz(6)
+  startedAt             DateTime?            @map("started_at") @db.Timestamptz(6)
+  pausedAt              DateTime?            @map("paused_at") @db.Timestamptz(6)
+  completedAt           DateTime?            @map("completed_at") @db.Timestamptz(6)
+  cancelledAt           DateTime?            @map("cancelled_at") @db.Timestamptz(6)
+  templateRefType       String?              @map("template_ref_type") @db.VarChar(48)
+  templateRefId         String?              @map("template_ref_id") @db.Uuid
+  legacyEmailCampaignId String?              @map("legacy_email_campaign_id") @db.Uuid
+  createdByUserId       String?              @map("created_by_user_id") @db.Uuid
+  updatedByUserId       String?              @map("updated_by_user_id") @db.Uuid
+  totalRecipients       Int                  @default(0) @map("total_recipients")
+  eligibleRecipients    Int                  @default(0) @map("eligible_recipients")
+  suppressedRecipients  Int                  @default(0) @map("suppressed_recipients")
+  sentCount             Int                  @default(0) @map("sent_count")
+  deliveredCount        Int                  @default(0) @map("delivered_count")
+  failedCount           Int                  @default(0) @map("failed_count")
+  repliedCount          Int                  @default(0) @map("replied_count")
+  metadataJson          Json                 @default("{}") @map("metadata_json")
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company           Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  createdByUser     User?                      @relation("UnifiedCampaignCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  updatedByUser     User?                      @relation("UnifiedCampaignUpdater", fields: [updatedByUserId], references: [id], onDelete: SetNull)
+  audiences         CampaignAudience[]
+  recipients        CampaignRecipient[]
+  messages          CampaignMessage[]
+  executionHistory  CampaignExecutionHistory[]
+  approvals         CampaignApproval[]
+  performanceEvents CampaignPerformanceEvent[]
+
+  @@unique([companyId, id], map: "uq_campaigns_company_id")
+  @@unique([companyId, idempotencyKey], map: "uq_campaigns_company_idempotency")
+  @@index([companyId, status, createdAt(sort: Desc)], map: "idx_campaigns_company_status_created")
+  @@index([companyId, channel, status], map: "idx_campaigns_company_channel_status")
+  @@map("campaigns")
+}
+
+model CampaignAudience {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  campaignId       String   @map("campaign_id") @db.Uuid
+  name             String   @db.VarChar(140)
+  filterJson       Json     @default("{}") @map("filter_json")
+  estimatedCount   Int      @default(0) @map("estimated_count")
+  includeLeads     Boolean  @default(true) @map("include_leads")
+  includeCustomers Boolean  @default(false) @map("include_customers")
+  requireOptIn     Boolean  @default(true) @map("require_opt_in")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, campaignId], map: "idx_campaign_audiences_campaign")
+  @@map("campaign_audiences")
+}
+
+model CampaignRecipient {
+  id                 String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String                  @map("company_id") @db.Uuid
+  campaignId         String                  @map("campaign_id") @db.Uuid
+  leadId             String?                 @map("lead_id") @db.Uuid
+  customerId         String?                 @map("customer_id") @db.Uuid
+  communicationLogId String?                 @map("communication_log_id") @db.Uuid
+  status             CampaignRecipientStatus @default(PENDING)
+  suppressionReason  String?                 @map("suppression_reason") @db.VarChar(160)
+  idempotencyKey     String?                 @map("idempotency_key") @db.VarChar(180)
+  processedAt        DateTime?               @map("processed_at") @db.Timestamptz(6)
+  createdAt          DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaign Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  lead     Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, idempotencyKey], map: "uq_campaign_recipients_company_idempotency")
+  @@index([companyId, campaignId, status], map: "idx_campaign_recipients_campaign_status")
+  @@map("campaign_recipients")
+}
+
+model CampaignMessage {
+  id            String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String               @map("company_id") @db.Uuid
+  campaignId    String               @map("campaign_id") @db.Uuid
+  variantKey    String               @default("default") @map("variant_key") @db.VarChar(64)
+  channel       CommunicationChannel
+  subject       String?              @db.VarChar(240)
+  bodyPreview   String               @map("body_preview") @db.VarChar(2000)
+  templateRefId String?              @map("template_ref_id") @db.Uuid
+  language      String               @default("en") @db.VarChar(16)
+  variablesJson Json                 @default("{}") @map("variables_json")
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, campaignId, variantKey], map: "uq_campaign_messages_campaign_variant")
+  @@index([companyId, campaignId], map: "idx_campaign_messages_campaign")
+  @@map("campaign_messages")
+}
+
+model CampaignExecutionHistory {
+  id            String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String          @map("company_id") @db.Uuid
+  campaignId    String          @map("campaign_id") @db.Uuid
+  actorUserId   String?         @map("actor_user_id") @db.Uuid
+  fromStatus    CampaignStatus? @map("from_status")
+  toStatus      CampaignStatus  @map("to_status")
+  eventType     String          @map("event_type") @db.VarChar(64)
+  workflowRunId String?         @map("workflow_run_id") @db.Uuid
+  notes         String?         @db.VarChar(500)
+  metadataJson  Json            @default("{}") @map("metadata_json")
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, campaignId, createdAt(sort: Desc)], map: "idx_campaign_exec_hist_campaign")
+  @@map("campaign_execution_history")
+}
+
+model CampaignApproval {
+  id                  String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String                 @map("company_id") @db.Uuid
+  campaignId          String                 @map("campaign_id") @db.Uuid
+  workflowApprovalId  String?                @map("workflow_approval_id") @db.Uuid
+  status              WorkflowApprovalStatus @default(PENDING)
+  requestedByUserId   String?                @map("requested_by_user_id") @db.Uuid
+  decidedByUserId     String?                @map("decided_by_user_id") @db.Uuid
+  decisionNotes       String?                @map("decision_notes") @db.VarChar(500)
+  expiresAt           DateTime?              @map("expires_at") @db.Timestamptz(6)
+  decidedAt           DateTime?              @map("decided_at") @db.Timestamptz(6)
+  createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, campaignId, status], map: "idx_campaign_approvals_campaign_status")
+  @@map("campaign_approvals")
+}
+
+model CampaignPerformanceEvent {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String   @map("company_id") @db.Uuid
+  campaignId         String   @map("campaign_id") @db.Uuid
+  recipientId        String?  @map("recipient_id") @db.Uuid
+  communicationLogId String?  @map("communication_log_id") @db.Uuid
+  eventType          String   @map("event_type") @db.VarChar(64)
+  occurredAt         DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  metadataJson       Json     @default("{}") @map("metadata_json")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, campaignId, occurredAt(sort: Desc)], map: "idx_campaign_perf_events_campaign")
+  @@map("campaign_performance_events")
 }
