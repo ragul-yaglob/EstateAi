@@ -16,6 +16,22 @@ export interface CrmScope {
   scopedUserId: string | null;
 }
 
+const LEAD_STATUS_TRANSITIONS: Record<LeadStatus, readonly LeadStatus[]> = {
+  NEW: ["CONTACTED", "INTERESTED", "QUALIFIED", "FOLLOW_UP", "LOST"],
+  CONTACTED: ["INTERESTED", "QUALIFIED", "SITE_VISIT", "FOLLOW_UP", "LOST"],
+  INTERESTED: ["CONTACTED", "QUALIFIED", "SITE_VISIT", "FOLLOW_UP", "LOST"],
+  QUALIFIED: ["CONTACTED", "INTERESTED", "SITE_VISIT", "NEGOTIATION", "FOLLOW_UP", "LOST"],
+  SITE_VISIT: ["CONTACTED", "INTERESTED", "QUALIFIED", "NEGOTIATION", "FOLLOW_UP", "LOST"],
+  NEGOTIATION: ["QUALIFIED", "SITE_VISIT", "FOLLOW_UP", "LOST"],
+  CONVERTED: [],
+  LOST: ["NEW", "CONTACTED", "INTERESTED", "QUALIFIED", "SITE_VISIT", "NEGOTIATION", "FOLLOW_UP"],
+  FOLLOW_UP: ["CONTACTED", "INTERESTED", "QUALIFIED", "SITE_VISIT", "NEGOTIATION", "LOST"],
+};
+
+export function isValidLeadStatusTransition(from: LeadStatus, to: LeadStatus): boolean {
+  return from === to || LEAD_STATUS_TRANSITIONS[from].includes(to);
+}
+
 /**
  * Resolves tenant + record-level CRM scope.
  * - SUPER_ADMIN, COMPANY_OWNER, COMPANY_ADMIN, SALES_MANAGER: company-wide CRM access (`leads:read:all`).
@@ -47,6 +63,15 @@ export function resolveCrmScope(ctx: AuthContext, targetCompanyId?: string): Crm
     "FORBIDDEN_INSUFFICIENT_PERMISSION",
     403
   );
+}
+
+export function buildCrmTeamMetadataWhere(scope: CrmScope): Prisma.UserWhereInput {
+  return {
+    companyId: scope.companyId,
+    status: "ACTIVE",
+    role: { in: ["COMPANY_OWNER", "COMPANY_ADMIN", "SALES_MANAGER", "SALES_REP"] },
+    ...(scope.scopedUserId ? { id: scope.scopedUserId } : {}),
+  };
 }
 
 export async function assertAssigneeInCompany(
@@ -111,6 +136,8 @@ export function buildLeadStatusTimestampPatch(
 
   if (nextStatus === "LOST" && !current.lostAt) {
     patch.lostAt = now;
+  } else if (nextStatus !== "LOST" && current.lostAt) {
+    patch.lostAt = null;
   }
 
   return patch;
@@ -167,6 +194,25 @@ export async function recordLeadActivityAndAudit(
     },
     tx
   );
+}
+
+export async function syncLeadFollowUpSummary(
+  tx: Prisma.TransactionClient,
+  leadId: string,
+  companyId: string
+): Promise<void> {
+  const nextFollowUp = await tx.followUp.findFirst({
+    where: { companyId, leadId, status: "PENDING" },
+    orderBy: { dueAt: "asc" },
+    select: { dueAt: true, title: true },
+  });
+  await tx.lead.update({
+    where: { id: leadId },
+    data: {
+      nextFollowUpAt: nextFollowUp?.dueAt ?? null,
+      nextAction: nextFollowUp?.title ?? null,
+    },
+  });
 }
 
 export function normalizePhone(phone?: string | null): string | null {

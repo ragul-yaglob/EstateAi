@@ -8,6 +8,7 @@ import {
   assertAssigneeInCompany,
   assertPropertyInCompany,
   buildLeadStatusTimestampPatch,
+  isValidLeadStatusTransition,
   normalizePhone,
   recordLeadActivityAndAudit,
   resolveCrmScope,
@@ -200,6 +201,13 @@ export async function createLead(
   ipAddress?: string | null
 ) {
   const scope = resolveCrmScope(ctx, input.companyId);
+  if (input.status === "CONVERTED") {
+    throw new ServiceError(
+      "LEAD_CONVERSION_REQUIRED",
+      "Use the lead conversion action to create or link its customer record.",
+      409
+    );
+  }
 
   if (scope.isSalesRep && input.assignedToUserId && input.assignedToUserId !== ctx.userId) {
     throw new AuthorizationError(
@@ -303,6 +311,13 @@ export async function updateLead(
   targetCompanyId?: string
 ) {
   const scope = resolveCrmScope(ctx, targetCompanyId);
+  if (input.status === "CONVERTED") {
+    throw new ServiceError(
+      "LEAD_CONVERSION_REQUIRED",
+      "Use the lead conversion action to create or link its customer record.",
+      409
+    );
+  }
 
   if (
     scope.isSalesRep &&
@@ -327,6 +342,14 @@ export async function updateLead(
 
     if (!existing) {
       throw new ServiceError("LEAD_NOT_FOUND", "Lead not found or access denied.", 404);
+    }
+
+    if (input.status && !isValidLeadStatusTransition(existing.status, input.status)) {
+      throw new ServiceError(
+        "INVALID_LEAD_STATUS_TRANSITION",
+        `Cannot change lead status from ${existing.status} to ${input.status}.`,
+        409
+      );
     }
 
     const nextBudgetMin =
@@ -476,6 +499,13 @@ export async function bulkUpdateLeads(
   ipAddress?: string | null
 ) {
   const scope = resolveCrmScope(ctx, input.companyId);
+  if (input.action === "UPDATE_STATUS" && input.status === "CONVERTED") {
+    throw new ServiceError(
+      "LEAD_CONVERSION_REQUIRED",
+      "Convert leads individually so each one is linked to a customer record.",
+      409
+    );
+  }
 
   if (input.action === "ASSIGN" && scope.isSalesRep) {
     throw new AuthorizationError(
@@ -490,6 +520,7 @@ export async function bulkUpdateLeads(
   }
 
   return runInTenantTransaction(scope.companyId, scope.isSuperAdmin, async (tx) => {
+    const requestedLeadIds = [...new Set(input.leadIds)];
     let assigneeName: string | null = null;
     if (input.action === "ASSIGN" && input.assignedToUserId) {
       const user = await assertAssigneeInCompany(tx, scope.companyId, input.assignedToUserId);
@@ -498,15 +529,35 @@ export async function bulkUpdateLeads(
 
     const targets = await tx.lead.findMany({
       where: {
-        id: { in: input.leadIds },
+        id: { in: requestedLeadIds },
         companyId: scope.companyId,
         ...(scope.scopedUserId ? { assignedToUserId: scope.scopedUserId } : {}),
       },
-      select: { id: true, status: true, customerId: true, qualifiedAt: true, convertedAt: true, lostAt: true },
+      select: {
+        id: true,
+        status: true,
+        customerId: true,
+        qualifiedAt: true,
+        convertedAt: true,
+        lostAt: true,
+        assignedToUserId: true,
+        updatedAt: true,
+      },
     });
 
-    if (targets.length === 0) {
+    if (targets.length === 0 || targets.length !== requestedLeadIds.length) {
       throw new ServiceError("LEADS_NOT_FOUND", "No authorized leads matched selection.", 404);
+    }
+    if (
+      input.action === "UPDATE_STATUS" &&
+      input.status &&
+      targets.some((target) => !isValidLeadStatusTransition(target.status, input.status!))
+    ) {
+      throw new ServiceError(
+        "INVALID_LEAD_STATUS_TRANSITION",
+        "At least one selected lead cannot move to the requested status.",
+        409
+      );
     }
 
     const now = new Date();
@@ -528,6 +579,16 @@ export async function bulkUpdateLeads(
             metadataJson: { from: target.status, to: input.status, bulk: true },
           },
         });
+        if (target.status !== input.status) {
+          await emitAutomationEvent(tx, {
+            companyId: scope.companyId,
+            eventType: "lead.status_changed",
+            aggregateType: "lead",
+            aggregateId: target.id,
+            idempotencyKey: `crm-bulk:status:${target.id}:${target.updatedAt.toISOString()}`,
+            payload: { leadId: target.id, from: target.status, to: input.status, bulk: true },
+          });
+        }
       } else if (input.action === "ASSIGN") {
         await tx.lead.update({
           where: { id: target.id },
@@ -545,6 +606,22 @@ export async function bulkUpdateLeads(
               : "Bulk unassigned",
           },
         });
+        const nextAssigneeId = input.assignedToUserId ?? null;
+        if (target.assignedToUserId !== nextAssigneeId) {
+          await emitAutomationEvent(tx, {
+            companyId: scope.companyId,
+            eventType: "lead.assigned",
+            aggregateType: "lead",
+            aggregateId: target.id,
+            idempotencyKey: `crm-bulk:assignment:${target.id}:${target.updatedAt.toISOString()}`,
+            payload: {
+              leadId: target.id,
+              previousAssigneeId: target.assignedToUserId,
+              nextAssigneeId,
+              bulk: true,
+            },
+          });
+        }
       } else if (input.action === "ARCHIVE") {
         await tx.lead.update({
           where: { id: target.id },
@@ -757,6 +834,9 @@ export async function convertLeadToCustomer(
           id: input.existingCustomerId,
           companyId: scope.companyId,
           archivedAt: null,
+          ...(scope.scopedUserId
+            ? { leads: { some: { assignedToUserId: scope.scopedUserId } } }
+            : {}),
         },
       });
       if (!customer) {
@@ -778,6 +858,9 @@ export async function convertLeadToCustomer(
             companyId: scope.companyId,
             archivedAt: null,
             OR: matchOr,
+            ...(scope.scopedUserId
+              ? { leads: { some: { assignedToUserId: scope.scopedUserId } } }
+              : {}),
           },
         });
       }

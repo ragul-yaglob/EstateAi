@@ -3,6 +3,8 @@ import { runInTenantTransaction } from "@/server/db/prisma";
 import { ServiceError } from "@/server/http/api-response";
 import { AuthContext, assertSameTenant, requirePermission } from "@/server/security/rbac";
 import { writeAuditLog } from "@/server/services/audit.service";
+import { createUserNotification } from "@/server/services/notification.service";
+import { getTenantDayBoundsUtc } from "@/server/utils/tenant-time";
 import {
   ALLOWED_APPOINTMENT_TRANSITIONS,
   AppointmentListQuery,
@@ -17,6 +19,7 @@ export function isValidAppointmentTransition(
   if (from === to) return true;
   return ALLOWED_APPOINTMENT_TRANSITIONS[from].includes(to);
 }
+export { getTenantDayBoundsUtc } from "@/server/utils/tenant-time";
 
 const APPOINTMENT_LIST_INCLUDE = {
   participants: true,
@@ -53,38 +56,6 @@ const APPOINTMENT_LIST_INCLUDE = {
     },
   },
 } satisfies Prisma.AppointmentInclude;
-
-function getTenantDayBoundsUtc(timezone: string, now: Date = new Date()): {
-  startOfDay: Date;
-  endOfDay: Date;
-} {
-  let formatter: Intl.DateTimeFormat;
-  try {
-    formatter = new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-  } catch {
-    formatter = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "UTC",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-  }
-  const dateStr = formatter.format(now);
-  const startOfDay = new Date(`${dateStr}T00:00:00.000Z`);
-  // Compute offset difference cleanly for the tenant timezone
-  const localMidnightAsUtc = new Date(
-    now.toLocaleString("en-US", { timeZone: timezone })
-  );
-  const offsetMs = localMidnightAsUtc.getTime() - now.getTime();
-  const adjustedStart = new Date(startOfDay.getTime() - offsetMs);
-  const adjustedEnd = new Date(adjustedStart.getTime() + 24 * 60 * 60 * 1000 - 1);
-  return { startOfDay: adjustedStart, endOfDay: adjustedEnd };
-}
 
 export async function getAppointmentSummary(
   ctx: AuthContext,
@@ -282,11 +253,17 @@ export async function createAppointment(
 
     if (input.customerId) {
       const customer = await tx.customer.findFirst({
-        where: { id: input.customerId, companyId },
+        where: {
+          id: input.customerId,
+          companyId,
+          ...(ctx.role === "SALES_REP"
+            ? { leads: { some: { assignedToUserId: ctx.userId } } }
+            : {}),
+        },
         select: { id: true },
       });
       if (!customer) {
-        throw new ServiceError("CUSTOMER_NOT_FOUND", "Referenced customer not found in tenant.", 404);
+        throw new ServiceError("CUSTOMER_NOT_FOUND", "Referenced customer not found or access denied.", 404);
       }
     }
 
@@ -297,6 +274,60 @@ export async function createAppointment(
       });
       if (!prop) {
         throw new ServiceError("PROPERTY_NOT_FOUND", "Referenced property not found in tenant.", 404);
+      }
+    }
+
+    for (const participant of input.participants ?? []) {
+      if (participant.userId) {
+        const user = await tx.user.findFirst({
+          where: { id: participant.userId, companyId, status: "ACTIVE" },
+          select: { id: true },
+        });
+        if (!user) {
+          throw new ServiceError(
+            "APPOINTMENT_PARTICIPANT_NOT_FOUND",
+            "Referenced appointment participant is unavailable.",
+            404
+          );
+        }
+      }
+
+      if (participant.leadId) {
+        const lead = await tx.lead.findFirst({
+          where: {
+            id: participant.leadId,
+            companyId,
+            ...(ctx.role === "SALES_REP" ? { assignedToUserId: ctx.userId } : {}),
+          },
+          select: { id: true },
+        });
+        if (!lead) {
+          throw new ServiceError(
+            "APPOINTMENT_PARTICIPANT_NOT_FOUND",
+            "Referenced appointment participant is unavailable.",
+            404
+          );
+        }
+      }
+
+      if (participant.customerId) {
+        const customer = await tx.customer.findFirst({
+          where: {
+            id: participant.customerId,
+            companyId,
+            ...(ctx.role === "SALES_REP"
+              ? { leads: { some: { assignedToUserId: ctx.userId } } }
+              : {}),
+          },
+          select: { id: true },
+        });
+        if (!customer) {
+          throw new ServiceError(
+            "APPOINTMENT_PARTICIPANT_NOT_FOUND",
+            "Referenced appointment participant is unavailable.",
+            404
+          );
+        }
       }
     }
 
@@ -380,6 +411,31 @@ export async function createAppointment(
       tx
     );
 
+    if (ctx.role !== "SUPER_ADMIN" || assigneeId !== ctx.userId) {
+      await createUserNotification(tx, {
+        companyId,
+        userId: assigneeId,
+        type: "APPOINTMENT",
+        title: "Appointment scheduled",
+        body: `${created.title} is scheduled for ${created.startsAt.toISOString()}.`,
+        href: "/console/appointments",
+        dedupeKey: `appointment:${created.id}:scheduled`,
+      });
+
+      for (const reminder of created.reminders) {
+        await createUserNotification(tx, {
+          companyId,
+          userId: assigneeId,
+          type: "APPOINTMENT",
+          title: "Upcoming appointment reminder",
+          body: `${created.title} starts at ${created.startsAt.toISOString()}.`,
+          href: "/console/appointments",
+          dedupeKey: `appointment:${created.id}:reminder:${reminder.id}`,
+          availableAt: reminder.remindAt,
+        });
+      }
+    }
+
     return { appointment: created, replayed: false };
   });
 }
@@ -417,11 +473,11 @@ export async function updateAppointment(
 
     if (ctx.role !== "SALES_REP" && input.assignedToUserId) {
       const targetUser = await tx.user.findFirst({
-        where: { id: input.assignedToUserId, companyId },
+        where: { id: input.assignedToUserId, companyId, status: "ACTIVE" },
         select: { id: true },
       });
       if (!targetUser) {
-        throw new ServiceError("ASSIGNEE_NOT_FOUND", "Assigned user not found in tenant.", 404);
+        throw new ServiceError("ASSIGNEE_NOT_FOUND", "Active assigned user not found in tenant.", 404);
       }
     }
 
@@ -444,6 +500,66 @@ export async function updateAppointment(
         rescheduleCount: rescheduled ? existing.rescheduleCount + 1 : existing.rescheduleCount,
       },
     });
+
+    const nextAssigneeId =
+      ctx.role === "SALES_REP"
+        ? existing.assignedToUserId
+        : input.assignedToUserId === undefined
+          ? existing.assignedToUserId
+          : input.assignedToUserId;
+    const assigneeChanged = nextAssigneeId !== existing.assignedToUserId;
+    if (rescheduled || assigneeChanged) {
+      const reminderRows = await tx.appointmentReminder.findMany({
+        where: {
+          companyId,
+          appointmentId: existing.id,
+          status: { in: ["PENDING", "SCHEDULED"] },
+        },
+        select: { id: true, remindAt: true },
+      });
+      const startDeltaMs = nextStarts.getTime() - existing.startsAt.getTime();
+      for (const reminder of reminderRows) {
+        const remindAt = new Date(reminder.remindAt.getTime() + (rescheduled ? startDeltaMs : 0));
+        if (rescheduled) {
+          await tx.appointmentReminder.updateMany({
+            where: {
+              id: reminder.id,
+              companyId,
+              appointmentId: existing.id,
+              status: { in: ["PENDING", "SCHEDULED"] },
+            },
+            data: { remindAt, timezone: input.timezone ?? existing.timezone },
+          });
+        }
+
+        const dedupeKey = `appointment:${existing.id}:reminder:${reminder.id}`;
+        const body = `${updated.title} starts at ${updated.startsAt.toISOString()}.`;
+        if (assigneeChanged) {
+          if (existing.assignedToUserId) {
+            await tx.notification.deleteMany({
+              where: { companyId, userId: existing.assignedToUserId, dedupeKey },
+            });
+          }
+          if (nextAssigneeId) {
+            await createUserNotification(tx, {
+              companyId,
+              userId: nextAssigneeId,
+              type: "APPOINTMENT",
+              title: "Upcoming appointment reminder",
+              body,
+              href: "/console/appointments",
+              dedupeKey,
+              availableAt: remindAt,
+            });
+          }
+        } else if (existing.assignedToUserId) {
+          await tx.notification.updateMany({
+            where: { companyId, userId: existing.assignedToUserId, dedupeKey },
+            data: { body, availableAt: remindAt, readAt: null },
+          });
+        }
+      }
+    }
 
     await tx.appointmentActivityLog.create({
       data: {
@@ -507,15 +623,34 @@ export async function transitionAppointmentStatus(
       return existing;
     }
 
+    const now = new Date();
     const updated = await tx.appointment.update({
       where: { id: existing.id },
       data: {
         status: nextStatus,
-        cancelledAt: nextStatus === "CANCELLED" ? new Date() : existing.cancelledAt,
+        cancelledAt: nextStatus === "CANCELLED" ? now : existing.cancelledAt,
         cancelReason: nextStatus === "CANCELLED" ? (options?.reason ?? null) : existing.cancelReason,
-        completedAt: nextStatus === "COMPLETED" ? new Date() : existing.completedAt,
+        completedAt: nextStatus === "COMPLETED" ? now : existing.completedAt,
       },
     });
+
+    if (["CANCELLED", "COMPLETED", "NO_SHOW"].includes(nextStatus)) {
+      await tx.appointmentReminder.updateMany({
+        where: {
+          companyId,
+          appointmentId: existing.id,
+          status: { in: ["PENDING", "SCHEDULED"] },
+        },
+        data: { status: "CANCELLED" },
+      });
+      await tx.notification.deleteMany({
+        where: {
+          companyId,
+          dedupeKey: { startsWith: `appointment:${existing.id}:reminder:` },
+          readAt: null,
+        },
+      });
+    }
 
     await tx.appointmentStatusHistory.create({
       data: {

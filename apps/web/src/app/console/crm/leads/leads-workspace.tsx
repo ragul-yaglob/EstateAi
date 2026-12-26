@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Plus, Search, Target } from "lucide-react";
+import { Download, FileUp, Plus, Search, Target } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -120,6 +120,11 @@ export function LeadsWorkspace({
 
   // Create Lead Modal
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [importFile, setImportFile] = React.useState<File | null>(null);
+  const [importBusy, setImportBusy] = React.useState(false);
+  const [exportBusy, setExportBusy] = React.useState(false);
+  const [importErrors, setImportErrors] = React.useState<Array<{ row: number; error: string }>>([]);
   const [submitting, setSubmitting] = React.useState(false);
   const [formState, setFormState] = React.useState({
     fullName: "",
@@ -262,6 +267,87 @@ export function LeadsWorkspace({
     }
   }
 
+  async function handleImportLeads(e: React.FormEvent) {
+    e.preventDefault();
+    if (!importFile) return;
+    setImportBusy(true);
+    setError(null);
+    setNotice(null);
+    setImportErrors([]);
+    try {
+      const form = new FormData();
+      form.set("file", importFile);
+      const query = isSuperAdmin ? `?companyId=${encodeURIComponent(activeCompanyId)}` : "";
+      const res = await fetch(`/api/v1/crm/leads/import${query}`, {
+        method: "POST",
+        body: form,
+      });
+      const payload = await res.json();
+      if (!res.ok || !payload.ok) {
+        setError(payload?.error?.message ?? "Failed to import leads.");
+        return;
+      }
+      setImportErrors(payload.data.errors ?? []);
+      setNotice(
+        `Imported ${payload.data.createdCount} lead(s). ${payload.data.failedCount} row(s) need attention.`
+      );
+      if (payload.data.createdCount > 0) await fetchLeads(1);
+      if (payload.data.failedCount === 0) {
+        setImportOpen(false);
+        setImportFile(null);
+      }
+    } catch {
+      setError("Network error while importing leads.");
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function handleExportLeads() {
+    setExportBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const params = new URLSearchParams();
+      if (isSuperAdmin && activeCompanyId) params.set("companyId", activeCompanyId);
+      if (search.trim()) params.set("search", search.trim());
+      if (statusFilter) params.set("status", statusFilter);
+      if (sourceFilter) params.set("source", sourceFilter);
+      if (priorityFilter) params.set("priority", priorityFilter);
+      if (assigneeFilter) params.set("assignedToUserId", assigneeFilter);
+      if (budgetMinFilter) params.set("budgetMin", budgetMinFilter);
+      if (budgetMaxFilter) params.set("budgetMax", budgetMaxFilter);
+      if (fromDate) params.set("from", fromDate);
+      if (toDate) params.set("to", toDate);
+      params.set("includeArchived", includeArchived ? "true" : "false");
+
+      const res = await fetch(`/api/v1/crm/leads/export?${params.toString()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const payload = await res.json();
+        setError(payload?.error?.message ?? "Failed to export leads.");
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "estateai-leads.csv";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      const count = res.headers.get("X-Exported-Count") ?? "0";
+      const truncated = res.headers.get("X-Export-Truncated") === "true";
+      setNotice(`Downloaded ${count} lead(s)${truncated ? "; export capped at 5,000 rows." : "."}`);
+    } catch {
+      setError("Network error while exporting leads.");
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
   async function runBulkAction(action: "UPDATE_STATUS" | "ASSIGN" | "ARCHIVE") {
     if (selectedIds.length === 0) return;
     setSubmitting(true);
@@ -324,6 +410,30 @@ export function LeadsWorkspace({
                 ))}
               </Select>
             )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setError(null);
+                setNotice(null);
+                setImportErrors([]);
+                setImportOpen(true);
+              }}
+            >
+              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+              Import CSV
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={exportBusy}
+              onClick={() => void handleExportLeads()}
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Export CSV
+            </Button>
             <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               New Lead
@@ -471,7 +581,7 @@ export function LeadsWorkspace({
               value={bulkStatus}
               onChange={(e) => setBulkStatus(e.target.value)}
             >
-              {LEAD_STATUS_VALUES.map((s) => (
+              {LEAD_STATUS_VALUES.filter((s) => s !== "CONVERTED").map((s) => (
                 <option key={s} value={s}>
                   {LEAD_STATUS_LABEL[s]}
                 </option>
@@ -727,7 +837,7 @@ export function LeadsWorkspace({
                   value={formState.status}
                   onChange={(e) => setFormState({ ...formState, status: e.target.value })}
                 >
-                  {LEAD_STATUS_VALUES.map((s) => (
+                  {LEAD_STATUS_VALUES.filter((s) => s !== "CONVERTED").map((s) => (
                     <option key={s} value={s}>
                       {LEAD_STATUS_LABEL[s]}
                     </option>
@@ -882,6 +992,57 @@ export function LeadsWorkspace({
               </Button>
               <Button type="submit" loading={submitting}>
                 Create Lead
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={importOpen} onOpenChange={setImportOpen}>
+        <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Import Leads from CSV</DialogTitle>
+            <DialogDescription>
+              Import up to 100 leads per file. Each valid row uses the standard CRM creation, audit, and workflow-event lifecycle.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleImportLeads} className="space-y-4">
+            <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+              <p>Required column: <code>fullName</code> (or <code>name</code>).</p>
+              <p>Optional columns: email, phone, intent, budgetMin, budgetMax, preferredLocation, preferredPropertyType, preferredBhk, nextAction, notes.</p>
+              <a
+                className="font-semibold text-blue-700 hover:underline"
+                download="estateai-leads-template.csv"
+                href={`data:text/csv;charset=utf-8,${encodeURIComponent("fullName,email,phone,intent,budgetMin,budgetMax,preferredLocation,preferredPropertyType,preferredBhk,notes\n")}`}
+              >
+                Download CSV template
+              </a>
+            </div>
+            <FormField label="CSV file" htmlFor="lead-csv-file" required>
+              <Input
+                id="lead-csv-file"
+                type="file"
+                accept=".csv,text/csv"
+                required
+                onChange={(event) => setImportFile(event.target.files?.[0] ?? null)}
+              />
+            </FormField>
+            {importErrors.length > 0 && (
+              <div className="max-h-40 overflow-y-auto rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                <p className="mb-2 font-semibold">Rows not imported</p>
+                <ul className="list-inside list-disc space-y-1">
+                  {importErrors.map((item) => (
+                    <li key={`${item.row}-${item.error}`}>Row {item.row}: {item.error}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={() => setImportOpen(false)} disabled={importBusy}>
+                Close
+              </Button>
+              <Button type="submit" loading={importBusy} disabled={!importFile}>
+                Import Leads
               </Button>
             </DialogFooter>
           </form>

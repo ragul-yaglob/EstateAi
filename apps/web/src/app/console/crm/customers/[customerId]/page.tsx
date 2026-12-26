@@ -60,6 +60,7 @@ export default async function CustomerDetailPage({
         budgetMin: customer.budgetMin ? customer.budgetMin.toString() : null,
         budgetMax: customer.budgetMax ? customer.budgetMax.toString() : null,
         notes: customer.notes,
+        archivedAt: customer.archivedAt?.toISOString() ?? null,
         createdAt: customer.createdAt.toISOString(),
         leads: customer.leads.map((l) => ({
           id: l.id,

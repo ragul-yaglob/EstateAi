@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowLeft, Edit3 } from "lucide-react";
+import { Archive, ArrowLeft, Edit3, RotateCcw } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ErrorBanner } from "@/components/patterns/error-banner";
+import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { formatBudgetRange, LeadStatusBadge } from "@/components/crm/crm-badges";
 import { formatTimestamp } from "@/lib/utils";
 
@@ -38,6 +39,7 @@ interface CustomerDetailData {
   budgetMin: string | null;
   budgetMax: string | null;
   notes: string | null;
+  archivedAt: string | null;
   createdAt: string;
   leads: Array<{
     id: string;
@@ -88,7 +90,9 @@ export function CustomerDetailView({
 }: CustomerDetailViewProps) {
   const [customer, setCustomer] = React.useState(initialCustomer);
   const [editOpen, setEditOpen] = React.useState(false);
+  const [archiveOpen, setArchiveOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const [archiving, setArchiving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
 
@@ -161,8 +165,39 @@ export function CustomerDetailView({
       }));
       setEditOpen(false);
       setNotice("Customer profile updated.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error while updating customer.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function toggleArchived() {
+    const archived = !customer.archivedAt;
+    setArchiving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/v1/crm/customers/${customer.id}${qs}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archived }),
+      });
+      const payload = await res.json();
+      if (!res.ok || !payload.ok) {
+        setError(payload?.error?.message ?? "Failed to update customer archive status.");
+        return;
+      }
+      setCustomer((prev) => ({
+        ...prev,
+        archivedAt: payload.data.customer.archivedAt ?? null,
+      }));
+      setNotice(archived ? "Customer archived." : "Customer restored.");
+      setArchiveOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error while updating customer.");
+    } finally {
+      setArchiving(false);
     }
   }
 
@@ -181,10 +216,20 @@ export function CustomerDetailView({
               </Link>
             </Button>
             {canManageCustomers && (
-              <Button type="button" size="sm" onClick={() => setEditOpen(true)}>
-                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                Edit Profile
-              </Button>
+              <>
+                <Button type="button" variant="secondary" size="sm" onClick={() => setArchiveOpen(true)}>
+                  {customer.archivedAt ? (
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {customer.archivedAt ? "Restore" : "Archive"}
+                </Button>
+                <Button type="button" size="sm" onClick={() => setEditOpen(true)}>
+                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Edit Profile
+                </Button>
+              </>
             )}
           </div>
         }
@@ -194,6 +239,11 @@ export function CustomerDetailView({
       {notice && (
         <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
           {notice}
+        </div>
+      )}
+      {customer.archivedAt && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
+          This customer is archived and excluded from the active customer directory.
         </div>
       )}
 
@@ -474,6 +524,21 @@ export function CustomerDetailView({
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={archiveOpen}
+        onOpenChange={setArchiveOpen}
+        title={customer.archivedAt ? `Restore ${customer.fullName}?` : `Archive ${customer.fullName}?`}
+        description={
+          customer.archivedAt
+            ? "This customer will appear in the active customer directory again."
+            : "This customer will be hidden from the active directory. Existing leads, follow-ups, and history will remain available."
+        }
+        confirmLabel={customer.archivedAt ? "Restore Customer" : "Archive Customer"}
+        variant={customer.archivedAt ? "primary" : "danger"}
+        loading={archiving}
+        onConfirm={toggleArchived}
+      />
     </div>
   );
 }

@@ -89,11 +89,12 @@ export function LeadCopilotDrawer({
     "Analyze customer requirements, recommend matching available properties, and suggest next follow-up."
   );
   const [assistResult, setAssistResult] = React.useState<{
-    mode: "SIMULATION" | "EXECUTED";
+    mode: "SIMULATION" | "EXECUTED" | "WAITING_APPROVAL";
     replyText: string;
     followUpNote: string | null;
     toolOutcomes: Array<{ toolName: string; outcome: string }>;
   } | null>(null);
+  const copilotKeyRef = React.useRef<{ signature: string; key: string } | null>(null);
 
   React.useEffect(() => {
     if (!open) return;
@@ -183,12 +184,25 @@ export function LeadCopilotDrawer({
   }
 
   async function handleRunAssist(simulateOnly: boolean) {
-    if (!prompt.trim()) return;
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt) return;
     setAssistBusy(true);
     setError(null);
     setNotice(null);
     try {
       const endpoint = simulateOnly ? "/api/v1/ai-agents/simulate" : "/api/v1/ai-agents/execute";
+      let idempotencyKey: string | undefined;
+      if (!simulateOnly) {
+        const signature = `${leadId}:${channel}:${language}:${trimmedPrompt}`;
+        if (!copilotKeyRef.current || copilotKeyRef.current.signature !== signature) {
+          copilotKeyRef.current = {
+            signature,
+            key: `copilot_${leadId}_${crypto.randomUUID()}`,
+          };
+        }
+        idempotencyKey = copilotKeyRef.current.key;
+      }
+
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -198,10 +212,14 @@ export function LeadCopilotDrawer({
           leadId,
           channel,
           activeLanguage: language,
-          messageText: prompt.trim(),
+          messageText: trimmedPrompt,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
         }),
       });
       const payload = await res.json();
+      if (!simulateOnly) {
+        copilotKeyRef.current = null;
+      }
       if (!res.ok || !payload.ok) {
         setError(payload?.error?.message ?? "AI Copilot request failed.");
         return;
@@ -226,20 +244,28 @@ export function LeadCopilotDrawer({
       } else {
         const runOut = payload.data.run?.outputJson ?? {};
         const fup = runOut.follow_up_plan;
+        const toolOutcomes: Array<{ toolName: string; outcome: string }> = (
+          payload.data.toolResults ?? []
+        ).map((t: { toolName: string; outcome: string }) => ({
+          toolName: t.toolName,
+          outcome: t.outcome,
+        }));
+        const awaitingApproval =
+          payload.data.run?.status === "WAITING_APPROVAL" ||
+          toolOutcomes.some((t) => t.outcome === "QUEUED_APPROVAL");
         setAssistResult({
-          mode: "EXECUTED",
+          mode: awaitingApproval ? "WAITING_APPROVAL" : "EXECUTED",
           replyText: runOut.reply_text ?? "",
           followUpNote: fup
             ? `${fup.recommended_channel} in ${fup.recommended_delay_hours}h (${fup.priority}) — ${fup.reason}`
             : null,
-          toolOutcomes: (payload.data.toolResults ?? []).map(
-            (t: { toolName: string; outcome: string }) => ({
-              toolName: t.toolName,
-              outcome: t.outcome,
-            })
-          ),
+          toolOutcomes,
         });
-        setNotice("AI Copilot execution completed with PII redaction & compliance enforcement.");
+        setNotice(
+          awaitingApproval
+            ? "AI Copilot run saved. Proposed CRM write action(s) are queued for Stage 7 approval."
+            : "AI Copilot execution completed with PII redaction & compliance enforcement."
+        );
         await onLeadUpdated();
       }
     } catch {
@@ -567,7 +593,15 @@ export function LeadCopilotDrawer({
             {assistResult && (
               <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-3">
                 <div className="flex items-center gap-2">
-                  <Badge variant={assistResult.mode === "SIMULATION" ? "info" : "success"}>
+                  <Badge
+                    variant={
+                      assistResult.mode === "SIMULATION"
+                        ? "info"
+                        : assistResult.mode === "WAITING_APPROVAL"
+                          ? "warning"
+                          : "success"
+                    }
+                  >
                     {assistResult.mode}
                   </Badge>
                   <span className="text-[11px] text-slate-500">

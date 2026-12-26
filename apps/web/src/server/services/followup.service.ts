@@ -6,7 +6,10 @@ import {
   assertAssigneeInCompany,
   recordLeadActivityAndAudit,
   resolveCrmScope,
+  syncLeadFollowUpSummary,
 } from "@/server/services/crm-helpers";
+import { createUserNotification } from "@/server/services/notification.service";
+import { getTenantDayBoundsUtc } from "@/server/utils/tenant-time";
 import {
   CreateFollowUpInput,
   FollowUpListQuery,
@@ -16,15 +19,14 @@ import {
 export async function listFollowUps(ctx: AuthContext, query: FollowUpListQuery) {
   const scope = resolveCrmScope(ctx, query.companyId);
 
-  const now = new Date();
-  const todayStart = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)
-  );
-  const todayEnd = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999)
-  );
-
   return runInTenantTransaction(scope.companyId, scope.isSuperAdmin, async (tx) => {
+    const company = await tx.company.findUnique({
+      where: { id: scope.companyId },
+      select: { timezone: true },
+    });
+    const { startOfDay: todayStart, endOfDay: todayEnd } = getTenantDayBoundsUtc(
+      company?.timezone ?? "Asia/Kolkata"
+    );
     const baseClauses: Prisma.FollowUpWhereInput[] = [{ companyId: scope.companyId }];
 
     if (scope.scopedUserId) {
@@ -171,13 +173,7 @@ export async function createFollowUp(
       },
     });
 
-    await tx.lead.update({
-      where: { id: lead.id },
-      data: {
-        nextFollowUpAt: dueAt,
-        nextAction: input.title,
-      },
-    });
+    await syncLeadFollowUpSummary(tx, lead.id, scope.companyId);
 
     await recordLeadActivityAndAudit(tx, {
       companyId: scope.companyId,
@@ -192,6 +188,19 @@ export async function createFollowUp(
       metadata: { followUpId: followUp.id, dueAt: dueAt.toISOString(), type: input.followUpType },
       ipAddress,
     });
+
+    if (!scope.isSuperAdmin || effectiveAssignee !== ctx.userId) {
+      await createUserNotification(tx, {
+        companyId: scope.companyId,
+        userId: effectiveAssignee,
+        type: "FOLLOW_UP",
+        title: "Follow-up reminder",
+        body: `"${followUp.title}" is due ${dueAt.toISOString()}.`,
+        href: "/console/crm/follow-ups",
+        dedupeKey: `follow-up:${followUp.id}:due`,
+        availableAt: dueAt,
+      });
+    }
 
     return followUp;
   });
@@ -250,6 +259,11 @@ export async function updateFollowUp(
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
         ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
         ...(isCompleting ? { completedAt: new Date() } : {}),
+        ...(input.status !== undefined &&
+        input.status !== "COMPLETED" &&
+        existing.status === "COMPLETED"
+          ? { completedAt: null }
+          : {}),
       },
       include: {
         lead: { select: { id: true, fullName: true } },
@@ -269,6 +283,37 @@ export async function updateFollowUp(
         metadata: { followUpId: updated.id, outcome: input.outcome ?? null },
         ipAddress,
       });
+    }
+
+    const reminderChanged =
+      input.status !== undefined ||
+      input.dueAt !== undefined ||
+      input.assignedToUserId !== undefined ||
+      input.title !== undefined;
+    if (reminderChanged) {
+      await tx.notification.deleteMany({
+        where: {
+          companyId: scope.companyId,
+          dedupeKey: `follow-up:${updated.id}:due`,
+        },
+      });
+
+      if (updated.status === "PENDING" && updated.assignedToUserId) {
+        await createUserNotification(tx, {
+          companyId: scope.companyId,
+          userId: updated.assignedToUserId,
+          type: "FOLLOW_UP",
+          title: "Follow-up reminder",
+          body: `"${updated.title}" is due ${updated.dueAt.toISOString()}.`,
+          href: "/console/crm/follow-ups",
+          dedupeKey: `follow-up:${updated.id}:due`,
+          availableAt: updated.dueAt,
+        });
+      }
+    }
+
+    if (input.status !== undefined || input.dueAt !== undefined || input.title !== undefined) {
+      await syncLeadFollowUpSummary(tx, existing.leadId, scope.companyId);
     }
 
     return updated;

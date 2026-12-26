@@ -96,6 +96,14 @@ export async function getCustomerById(
           },
         },
         followUps: {
+          where: scope.scopedUserId
+            ? {
+                OR: [
+                  { assignedToUserId: scope.scopedUserId },
+                  { lead: { assignedToUserId: scope.scopedUserId } },
+                ],
+              }
+            : undefined,
           orderBy: { dueAt: "desc" },
           take: 25,
           include: {
@@ -104,6 +112,9 @@ export async function getCustomerById(
           },
         },
         leadActivities: {
+          where: scope.scopedUserId
+            ? { lead: { assignedToUserId: scope.scopedUserId } }
+            : undefined,
           orderBy: { createdAt: "desc" },
           take: 30,
           include: {

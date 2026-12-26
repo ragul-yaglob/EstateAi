@@ -267,7 +267,9 @@ export function PipelineBoard({
                             value={lead.status}
                             onChange={(e) => void moveLeadStage(lead.id, e.target.value)}
                           >
-                            {LEAD_STATUS_VALUES.map((s) => (
+                            {LEAD_STATUS_VALUES
+                              .filter((s) => s !== "CONVERTED" || s === lead.status)
+                              .map((s) => (
                               <option key={s} value={s}>
                                 {LEAD_STATUS_LABEL[s]}
                               </option>

@@ -5,6 +5,9 @@ import { runInTenantTransaction } from "@/server/db/prisma";
 import { PageHeader } from "@/components/layout/page-header";
 import { ErrorBanner } from "@/components/patterns/error-banner";
 import { AppointmentsWorkspace } from "@/app/console/appointments/appointments-workspace";
+import { cookies } from "next/headers";
+import { resolveSelectedTenant, TENANT_SELECTION_COOKIE } from "@/server/services/tenant-context.service";
+import { TenantSelector } from "@/components/tenant/tenant-selector";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +35,30 @@ export default async function AppointmentsPage({
 
   const sp = await searchParams;
   const isSuperAdmin = ctx.role === "SUPER_ADMIN";
-  const companyId = isSuperAdmin ? (sp.companyId ?? ctx.companyId ?? "") : (ctx.companyId ?? "");
+  const cookieStore = await cookies();
+  const tenantContext = await resolveSelectedTenant(
+    ctx,
+    sp.companyId,
+    cookieStore.get(TENANT_SELECTION_COOKIE)?.value
+  );
+  const companyId = tenantContext.selectedCompanyId;
+  if (!companyId) {
+    return (
+      <div>
+        <PageHeader breadcrumb="CRM" title="Appointments" />
+        {ctx.role === "SUPER_ADMIN" && (
+          <div className="mb-4 flex justify-end">
+            <TenantSelector
+              tenants={tenantContext.tenantOptions}
+              selectedCompanyId={null}
+              basePath="/console/appointments"
+            />
+          </div>
+        )}
+        <ErrorBanner title="Tenant Required" message="Select a tenant to view appointments." />
+      </div>
+    );
+  }
 
   const options = await runInTenantTransaction(companyId, isSuperAdmin, async (tx) => {
     const [company, team, leads, customers, properties] = await Promise.all([

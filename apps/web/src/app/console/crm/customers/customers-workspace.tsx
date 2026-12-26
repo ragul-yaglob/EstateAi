@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Contact, Plus, Search } from "lucide-react";
+import { Contact, Download, Plus, Search } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -71,6 +71,7 @@ export function CustomersWorkspace({
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const [exporting, setExporting] = React.useState(false);
 
   const [createOpen, setCreateOpen] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
@@ -169,6 +170,42 @@ export function CustomersWorkspace({
     }
   }
 
+  async function handleExport() {
+    setExporting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const params = new URLSearchParams({
+        includeArchived: includeArchived ? "true" : "false",
+      });
+      if (isSuperAdmin && activeCompanyId) params.set("companyId", activeCompanyId);
+      if (search.trim()) params.set("search", search.trim());
+      const res = await fetch(`/api/v1/crm/customers/export?${params.toString()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const payload = await res.json();
+        setError(payload?.error?.message ?? "Failed to export customers.");
+        return;
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "estateai-customers.csv";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      const count = res.headers.get("X-Exported-Count") ?? "0";
+      const truncated = res.headers.get("X-Export-Truncated") === "true";
+      setNotice(`Downloaded ${count} customer(s)${truncated ? "; export capped at 5,000 rows." : "."}`);
+    } catch {
+      setError("Network error while exporting customers.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
@@ -196,6 +233,10 @@ export function CustomersWorkspace({
                 ))}
               </Select>
             )}
+            <Button type="button" variant="secondary" size="sm" loading={exporting} onClick={() => void handleExport()}>
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Export CSV
+            </Button>
             {canManageCustomers && (
               <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
