@@ -23,7 +23,14 @@ celerybeat-schedule*
 .env
 .env.local
 .env.*.local
+.env.*
 !.env.example
+*.dump
+*.bak
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Logs & OS
 *.log
