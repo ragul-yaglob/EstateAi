@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { prisma } from "@/server/db/prisma";
+import { applyTenantContext, prisma } from "@/server/db/prisma";
 import { slugifyCompanyName } from "@/lib/utils";
 import { hashPassword, hashSessionToken, verifyPassword } from "@/server/security/crypto";
 import {
@@ -18,9 +18,12 @@ import {
 } from "@/server/validation/auth";
 
 export async function registerCompanyOwner(input: RegisterInput, meta: SessionClientMeta = {}) {
-  const existingUser = await prisma.user.findUnique({
-    where: { email: input.email },
-    select: { id: true },
+  const existingUser = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.auth_login_email', ${input.email}, true)`;
+    return tx.user.findUnique({
+      where: { email: input.email },
+      select: { id: true },
+    });
   });
 
   if (existingUser) {
@@ -37,6 +40,7 @@ export async function registerCompanyOwner(input: RegisterInput, meta: SessionCl
   const slug = `${baseSlug}-${uniqueSuffix}`;
 
   const result = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.auth_registration', 'true', true)`;
     const company = await tx.company.create({
       data: {
         name: input.companyName,
@@ -48,6 +52,7 @@ export async function registerCompanyOwner(input: RegisterInput, meta: SessionCl
       },
     });
 
+    await applyTenantContext(tx, company.id, false);
     const user = await tx.user.create({
       data: {
         companyId: company.id,
@@ -96,13 +101,23 @@ export async function registerCompanyOwner(input: RegisterInput, meta: SessionCl
 }
 
 export async function loginWithPassword(input: LoginInput, meta: SessionClientMeta = {}) {
-  const user = await prisma.user.findUnique({
-    where: { email: input.email },
-    include: {
-      company: {
-        select: { id: true, name: true, slug: true, status: true },
-      },
-    },
+  const user = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.auth_login_email', ${input.email}, true)`;
+    const found = await tx.user.findUnique({
+      where: { email: input.email },
+    });
+    if (!found) {
+      return null;
+    }
+    await applyTenantContext(tx, found.companyId, found.role === "SUPER_ADMIN");
+    await tx.$executeRaw`SELECT set_config('app.auth_user_id', ${found.id}, true)`;
+    const company = found.companyId
+      ? await tx.company.findUnique({
+          where: { id: found.companyId },
+          select: { id: true, name: true, slug: true, status: true },
+        })
+      : null;
+    return { ...found, company };
   });
 
   // Always run verification against a dummy hash when user is missing to mitigate timing enumeration.
@@ -133,9 +148,13 @@ export async function loginWithPassword(input: LoginInput, meta: SessionClientMe
     throw new ServiceError("TENANT_SUSPENDED", "This company account is currently suspended.", 403);
   }
 
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { lastLoginAt: new Date() },
+  await prisma.$transaction(async (tx) => {
+    await applyTenantContext(tx, user.companyId, user.role === "SUPER_ADMIN");
+    await tx.$executeRaw`SELECT set_config('app.auth_user_id', ${user.id}, true)`;
+    await tx.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: new Date() },
+    });
   });
 
   const session = await createUserSession({ userId: user.id, companyId: user.companyId }, meta);
@@ -294,6 +313,7 @@ export async function completePasswordReset(
       const passwordHash = await hashPassword(input.password);
       await tx.$executeRaw`SELECT set_config('app.current_company_id', ${reset.companyId}, true)`;
       await tx.$executeRaw`SELECT set_config('app.is_super_admin', 'false', true)`;
+      await tx.$executeRaw`SELECT set_config('app.auth_user_id', ${reset.userId}, true)`;
       const claimed = await tx.passwordResetToken.updateMany({
         where: {
           id: reset.id,

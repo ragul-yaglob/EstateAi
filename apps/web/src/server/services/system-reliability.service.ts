@@ -111,60 +111,47 @@ export async function getOperationalReliabilityOverview(
   const last7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const staleAiCutoff = new Date(now.getTime() - 15 * 60 * 1000);
 
-  const runtimeMetrics = companyId
-    ? await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
-        const [
-          failedAgentRuns24h,
-          waitingApprovalAgentRuns,
-          staleRunningAiRuns,
-          mlFallbackCount7d,
-          failedComms24h,
-        ] = await Promise.all([
-          tx.aiAgentRun.count({
-            where: { companyId, status: "FAILED", createdAt: { gte: last24h } },
-          }),
-          tx.aiAgentRun.count({
-            where: { companyId, status: "WAITING_APPROVAL" },
-          }),
-          tx.aiAgentRun.count({
-            where: { companyId, status: "RUNNING", createdAt: { lt: staleAiCutoff } },
-          }),
-          tx.aiLeadPrediction.count({
-            where: {
-              companyId,
-              scoringEngine: "DETERMINISTIC_V1",
-              predictedAt: { gte: last7d },
-            },
-          }),
-          tx.communicationLog.count({
-            where: { companyId, status: "FAILED", createdAt: { gte: last24h } },
-          }),
-        ]);
-        return {
-          failedAgentRuns24h,
-          waitingApprovalAgentRuns,
-          staleRunningAiRuns,
-          mlFallbackCount7d,
-          failedComms24h,
-        };
-      })
-    : {
-        failedAgentRuns24h: await prisma.aiAgentRun.count({
-          where: { status: "FAILED", createdAt: { gte: last24h } },
+  const runtimeMetrics = await runInTenantTransaction(
+    companyId,
+    ctx.role === "SUPER_ADMIN",
+    async (tx) => {
+      const scopeWhere = companyId ? { companyId } : {};
+      const [
+        failedAgentRuns24h,
+        waitingApprovalAgentRuns,
+        staleRunningAiRuns,
+        mlFallbackCount7d,
+        failedComms24h,
+      ] = await Promise.all([
+        tx.aiAgentRun.count({
+          where: { ...scopeWhere, status: "FAILED", createdAt: { gte: last24h } },
         }),
-        waitingApprovalAgentRuns: await prisma.aiAgentRun.count({
-          where: { status: "WAITING_APPROVAL" },
+        tx.aiAgentRun.count({
+          where: { ...scopeWhere, status: "WAITING_APPROVAL" },
         }),
-        staleRunningAiRuns: await prisma.aiAgentRun.count({
-          where: { status: "RUNNING", createdAt: { lt: staleAiCutoff } },
+        tx.aiAgentRun.count({
+          where: { ...scopeWhere, status: "RUNNING", createdAt: { lt: staleAiCutoff } },
         }),
-        mlFallbackCount7d: await prisma.aiLeadPrediction.count({
-          where: { scoringEngine: "DETERMINISTIC_V1", predictedAt: { gte: last7d } },
+        tx.aiLeadPrediction.count({
+          where: {
+            ...scopeWhere,
+            scoringEngine: "DETERMINISTIC_V1",
+            predictedAt: { gte: last7d },
+          },
         }),
-        failedComms24h: await prisma.communicationLog.count({
-          where: { status: "FAILED", createdAt: { gte: last24h } },
+        tx.communicationLog.count({
+          where: { ...scopeWhere, status: "FAILED", createdAt: { gte: last24h } },
         }),
+      ]);
+      return {
+        failedAgentRuns24h,
+        waitingApprovalAgentRuns,
+        staleRunningAiRuns,
+        mlFallbackCount7d,
+        failedComms24h,
       };
+    }
+  );
 
   const hasBacklogIssues =
     workflowWorker.queues.abandonedEvents > 0 ||

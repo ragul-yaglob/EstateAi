@@ -188,7 +188,10 @@ function defaultAgentConfigPayload(companyId: string) {
 }
 
 export async function getPlatformVoiceControl() {
-  const row = await prisma.platformVoiceControl.findUnique({ where: { id: "default" } });
+  const row = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.voice_global_read', 'true', true)`;
+    return tx.platformVoiceControl.findUnique({ where: { id: "default" } });
+  });
   const envSwitch = process.env.VOICE_GLOBAL_EMERGENCY_DISABLE === "true";
   return {
     outboundCallingDisabled: envSwitch || Boolean(row?.outboundCallingDisabled),
@@ -206,45 +209,52 @@ export async function updatePlatformVoiceControl(
 ) {
   requirePermission(ctx, "platform:tenants:manage");
 
-  const updated = await prisma.platformVoiceControl.upsert({
-    where: { id: "default" },
-    create: {
-      id: "default",
-      outboundCallingDisabled: input.outboundCallingDisabled,
-      allVoiceCallingDisabled: input.allVoiceCallingDisabled,
-      reason: input.reason ?? null,
-      updatedByUserId: ctx.userId,
-    },
-    update: {
-      outboundCallingDisabled: input.outboundCallingDisabled,
-      allVoiceCallingDisabled: input.allVoiceCallingDisabled,
-      reason: input.reason ?? null,
-      updatedByUserId: ctx.userId,
-    },
-  });
+  return runInTenantTransaction(ctx.companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    const updated = await tx.platformVoiceControl.upsert({
+      where: { id: "default" },
+      create: {
+        id: "default",
+        outboundCallingDisabled: input.outboundCallingDisabled,
+        allVoiceCallingDisabled: input.allVoiceCallingDisabled,
+        reason: input.reason ?? null,
+        updatedByUserId: ctx.userId,
+      },
+      update: {
+        outboundCallingDisabled: input.outboundCallingDisabled,
+        allVoiceCallingDisabled: input.allVoiceCallingDisabled,
+        reason: input.reason ?? null,
+        updatedByUserId: ctx.userId,
+      },
+    });
 
-  await writeAuditLog({
-    companyId: ctx.companyId,
-    actorUserId: ctx.userId,
-    action: "voice.emergency_control_updated",
-    resourceType: "platform_voice_control",
-    resourceId: "default",
-    metadata: {
-      outboundCallingDisabled: updated.outboundCallingDisabled,
-      allVoiceCallingDisabled: updated.allVoiceCallingDisabled,
-      reason: updated.reason,
-    },
-    ipAddress,
-  });
+    await writeAuditLog(
+      {
+        companyId: ctx.companyId,
+        actorUserId: ctx.userId,
+        action: "voice.emergency_control_updated",
+        resourceType: "platform_voice_control",
+        resourceId: "default",
+        metadata: {
+          outboundCallingDisabled: updated.outboundCallingDisabled,
+          allVoiceCallingDisabled: updated.allVoiceCallingDisabled,
+          reason: updated.reason,
+        },
+        ipAddress,
+      },
+      tx
+    );
 
-  return updated;
+    return updated;
+  });
 }
 
 export async function listGlobalVoiceDnds(ctx: AuthContext) {
   requirePermission(ctx, "platform:tenants:manage");
-  return prisma.globalVoiceDnd.findMany({
-    orderBy: { createdAt: "desc" },
-    take: 200,
+  return runInTenantTransaction(ctx.companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    return tx.globalVoiceDnd.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 200,
+    });
   });
 }
 
@@ -256,28 +266,33 @@ export async function addGlobalVoiceDnd(
   requirePermission(ctx, "platform:tenants:manage");
   const { canonical } = buildVoicePhoneCandidates(input.phone);
 
-  const row = await prisma.globalVoiceDnd.upsert({
-    where: { phone: canonical },
-    create: {
-      phone: canonical,
-      reason: input.reason,
-      source: input.source,
-      addedByUserId: ctx.userId,
-    },
-    update: { reason: input.reason, source: input.source },
-  });
+  return runInTenantTransaction(ctx.companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    const row = await tx.globalVoiceDnd.upsert({
+      where: { phone: canonical },
+      create: {
+        phone: canonical,
+        reason: input.reason,
+        source: input.source,
+        addedByUserId: ctx.userId,
+      },
+      update: { reason: input.reason, source: input.source },
+    });
 
-  await writeAuditLog({
-    companyId: ctx.companyId,
-    actorUserId: ctx.userId,
-    action: "voice.global_dnd_added",
-    resourceType: "global_voice_dnd",
-    resourceId: row.id,
-    metadata: { phone: canonical, reason: input.reason },
-    ipAddress,
-  });
+    await writeAuditLog(
+      {
+        companyId: ctx.companyId,
+        actorUserId: ctx.userId,
+        action: "voice.global_dnd_added",
+        resourceType: "global_voice_dnd",
+        resourceId: row.id,
+        metadata: { phone: canonical, reason: input.reason },
+        ipAddress,
+      },
+      tx
+    );
 
-  return row;
+    return row;
+  });
 }
 
 export async function removeGlobalVoiceDnd(
@@ -286,21 +301,26 @@ export async function removeGlobalVoiceDnd(
   ipAddress?: string | null
 ) {
   requirePermission(ctx, "platform:tenants:manage");
-  const existing = await prisma.globalVoiceDnd.findUnique({ where: { id: dndId } });
-  if (!existing) {
-    throw new ServiceError("GLOBAL_DND_NOT_FOUND", "Global DND entry not found.", 404);
-  }
-  await prisma.globalVoiceDnd.delete({ where: { id: dndId } });
-  await writeAuditLog({
-    companyId: ctx.companyId,
-    actorUserId: ctx.userId,
-    action: "voice.global_dnd_removed",
-    resourceType: "global_voice_dnd",
-    resourceId: dndId,
-    metadata: { phone: existing.phone },
-    ipAddress,
+  return runInTenantTransaction(ctx.companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    const existing = await tx.globalVoiceDnd.findUnique({ where: { id: dndId } });
+    if (!existing) {
+      throw new ServiceError("GLOBAL_DND_NOT_FOUND", "Global DND entry not found.", 404);
+    }
+    await tx.globalVoiceDnd.delete({ where: { id: dndId } });
+    await writeAuditLog(
+      {
+        companyId: ctx.companyId,
+        actorUserId: ctx.userId,
+        action: "voice.global_dnd_removed",
+        resourceType: "global_voice_dnd",
+        resourceId: dndId,
+        metadata: { phone: existing.phone },
+        ipAddress,
+      },
+      tx
+    );
+    return { removed: true };
   });
-  return { removed: true };
 }
 
 export async function getVoiceProviderConfig(ctx: AuthContext, targetCompanyId?: string) {
@@ -865,7 +885,7 @@ export async function startOutboundVoiceCall(
       tx.voiceOptOut.findFirst({
         where: { companyId: scope.companyId, phone: { in: candidates } },
       }),
-      prisma.globalVoiceDnd.findFirst({
+      tx.globalVoiceDnd.findFirst({
         where: { phone: { in: candidates } },
         select: { id: true, reason: true },
       }),

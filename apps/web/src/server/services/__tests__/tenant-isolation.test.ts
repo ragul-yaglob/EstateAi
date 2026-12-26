@@ -5,7 +5,6 @@ import { AuthorizationError } from "@/server/security/rbac";
 const {
   mockFindFirst,
   mockFindMany,
-  mockFindUnique,
   mockExecuteRaw,
   mockAuditCreate,
   mockUserUpdate,

@@ -1,6 +1,6 @@
 import net from "node:net";
 import { getServerEnv } from "@/lib/env";
-import { prisma, runInTenantTransaction } from "@/server/db/prisma";
+import { runInTenantTransaction } from "@/server/db/prisma";
 
 export const WORKFLOW_WORKER_HEARTBEAT_KEY = "estateai:workflow_worker:heartbeat";
 
@@ -124,62 +124,44 @@ export async function getWorkflowWorkerHealth(companyId: string | null, isSuperA
   }
 
   const now = new Date();
-  const queues = companyId
-    ? await runInTenantTransaction(companyId, isSuperAdmin, async (tx) => {
-        const [
-          pendingEvents,
-          abandonedEvents,
-          failedEvents,
-          waitingRuns,
-          overdueWaitingRuns,
-          pendingApprovals,
-          overdueApprovals,
-          needsReconciliationRuns,
-        ] = await Promise.all([
-          tx.automationEvent.count({ where: { companyId, status: "PENDING" } }),
-          tx.automationEvent.count({
-            where: { companyId, status: "PROCESSING", leaseExpiresAt: { lt: now } },
-          }),
-          tx.automationEvent.count({ where: { companyId, status: "FAILED" } }),
-          tx.workflowRun.count({ where: { companyId, status: "WAITING", isDryRun: false } }),
-          tx.workflowRun.count({
-            where: { companyId, status: "WAITING", isDryRun: false, nextRunAt: { lte: now } },
-          }),
-          tx.workflowApproval.count({ where: { companyId, status: "PENDING" } }),
-          tx.workflowApproval.count({
-            where: { companyId, status: "PENDING", expiresAt: { lte: now } },
-          }),
-          tx.workflowRun.count({ where: { companyId, status: "NEEDS_RECONCILIATION" } }),
-        ]);
-        return {
-          pendingEvents,
-          abandonedEvents,
-          failedEvents,
-          waitingRuns,
-          overdueWaitingRuns,
-          pendingApprovals,
-          overdueApprovals,
-          needsReconciliationRuns,
-        };
-      })
-    : {
-        pendingEvents: await prisma.automationEvent.count({ where: { status: "PENDING" } }),
-        abandonedEvents: await prisma.automationEvent.count({
-          where: { status: "PROCESSING", leaseExpiresAt: { lt: now } },
-        }),
-        failedEvents: await prisma.automationEvent.count({ where: { status: "FAILED" } }),
-        waitingRuns: await prisma.workflowRun.count({ where: { status: "WAITING", isDryRun: false } }),
-        overdueWaitingRuns: await prisma.workflowRun.count({
-          where: { status: "WAITING", isDryRun: false, nextRunAt: { lte: now } },
-        }),
-        pendingApprovals: await prisma.workflowApproval.count({ where: { status: "PENDING" } }),
-        overdueApprovals: await prisma.workflowApproval.count({
-          where: { status: "PENDING", expiresAt: { lte: now } },
-        }),
-        needsReconciliationRuns: await prisma.workflowRun.count({
-          where: { status: "NEEDS_RECONCILIATION" },
-        }),
-      };
+  const queues = await runInTenantTransaction(companyId, isSuperAdmin, async (tx) => {
+    const scopeWhere = companyId ? { companyId } : {};
+    const [
+      pendingEvents,
+      abandonedEvents,
+      failedEvents,
+      waitingRuns,
+      overdueWaitingRuns,
+      pendingApprovals,
+      overdueApprovals,
+      needsReconciliationRuns,
+    ] = await Promise.all([
+      tx.automationEvent.count({ where: { ...scopeWhere, status: "PENDING" } }),
+      tx.automationEvent.count({
+        where: { ...scopeWhere, status: "PROCESSING", leaseExpiresAt: { lt: now } },
+      }),
+      tx.automationEvent.count({ where: { ...scopeWhere, status: "FAILED" } }),
+      tx.workflowRun.count({ where: { ...scopeWhere, status: "WAITING", isDryRun: false } }),
+      tx.workflowRun.count({
+        where: { ...scopeWhere, status: "WAITING", isDryRun: false, nextRunAt: { lte: now } },
+      }),
+      tx.workflowApproval.count({ where: { ...scopeWhere, status: "PENDING" } }),
+      tx.workflowApproval.count({
+        where: { ...scopeWhere, status: "PENDING", expiresAt: { lte: now } },
+      }),
+      tx.workflowRun.count({ where: { ...scopeWhere, status: "NEEDS_RECONCILIATION" } }),
+    ]);
+    return {
+      pendingEvents,
+      abandonedEvents,
+      failedEvents,
+      waitingRuns,
+      overdueWaitingRuns,
+      pendingApprovals,
+      overdueApprovals,
+      needsReconciliationRuns,
+    };
+  });
 
   return {
     redisConnected: redisRes.connected,

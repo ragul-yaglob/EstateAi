@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerEnv } from "@/lib/env";
-import { prisma } from "@/server/db/prisma";
+import { applyTenantContext, prisma } from "@/server/db/prisma";
 import { generateSessionToken, hashSessionToken } from "@/server/security/crypto";
 import { AuthContext, AuthorizationError } from "@/server/security/rbac";
 
@@ -21,16 +21,20 @@ export async function createUserSession(
   const tokenHash = hashSessionToken(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
 
-  const session = await prisma.session.create({
-    data: {
-      userId: params.userId,
-      companyId: params.companyId,
-      tokenHash,
-      expiresAt,
-      ipAddress: meta.ipAddress ?? null,
-      userAgent: meta.userAgent ?? null,
-    },
-    select: { id: true, expiresAt: true },
+  const session = await prisma.$transaction(async (tx) => {
+    await applyTenantContext(tx, params.companyId, params.companyId === null);
+    await tx.$executeRaw`SELECT set_config('app.auth_user_id', ${params.userId}, true)`;
+    return tx.session.create({
+      data: {
+        userId: params.userId,
+        companyId: params.companyId,
+        tokenHash,
+        expiresAt,
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+      },
+      select: { id: true, expiresAt: true },
+    });
   });
 
   return { rawToken, expiresAt: session.expiresAt, sessionId: session.id };
@@ -70,24 +74,43 @@ export async function resolveAuthContextFromToken(rawToken: string | undefined):
   }
 
   const tokenHash = hashSessionToken(rawToken);
-  const session = await prisma.session.findUnique({
-    where: { tokenHash },
-    include: {
-      user: {
-        include: {
-          company: {
-            select: { id: true, name: true, slug: true, status: true },
-          },
+  const resolved = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.session_token_hash', ${tokenHash}, true)`;
+    const session = await tx.session.findUnique({
+      where: { tokenHash },
+      select: {
+        id: true,
+        userId: true,
+        companyId: true,
+        expiresAt: true,
+        revokedAt: true,
+      },
+    });
+    if (!session || session.revokedAt !== null || session.expiresAt <= new Date()) {
+      return null;
+    }
+
+    await applyTenantContext(tx, session.companyId, session.companyId === null);
+    await tx.$executeRaw`SELECT set_config('app.auth_user_id', ${session.userId}, true)`;
+    const user = await tx.user.findUnique({
+      where: { id: session.userId },
+      include: {
+        company: {
+          select: { id: true, name: true, slug: true, status: true },
         },
       },
-    },
+    });
+    if (!user) {
+      return null;
+    }
+    return { session, user };
   });
 
-  if (!session || session.revokedAt !== null || session.expiresAt <= new Date()) {
+  if (!resolved) {
     return null;
   }
 
-  const { user } = session;
+  const { session, user } = resolved;
   if (user.status !== "ACTIVE") {
     return null;
   }
@@ -131,9 +154,12 @@ export async function requireAuth(request?: NextRequest): Promise<AuthContext> {
 export async function revokeSessionByToken(rawToken: string | undefined): Promise<boolean> {
   if (!rawToken) return false;
   const tokenHash = hashSessionToken(rawToken);
-  const result = await prisma.session.updateMany({
-    where: { tokenHash, revokedAt: null },
-    data: { revokedAt: new Date() },
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.session_token_hash', ${tokenHash}, true)`;
+    return tx.session.updateMany({
+      where: { tokenHash, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
   });
   return result.count > 0;
 }
