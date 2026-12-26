@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+
+FROM python:3.13-slim AS builder
+WORKDIR /build
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+COPY requirements.txt requirements-ml.txt ./
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt -r requirements-ml.txt
+
+FROM python:3.13-slim AS runner
+WORKDIR /app
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/appuser
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libgomp1 && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -r appgroup -g 1001 && \
+    useradd -r -g appgroup -u 1001 -m appuser
+
+COPY --from=builder /opt/venv /opt/venv
+COPY --chown=appuser:appgroup app ./app
+RUN mkdir -p /app/run && chown -R appuser:appgroup /app/run
+
+USER appuser
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python -c "import os,sys; sys.exit(0 if os.path.exists('/app/run/celerybeat.pid') else 1)"
+
+CMD ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=INFO", "--schedule=/app/run/celerybeat-schedule", "--pidfile=/app/run/celerybeat.pid"]

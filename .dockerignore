@@ -1,0 +1,35 @@
+# Dependencies & Virtual Environments
+**/node_modules
+services/ai/.venv
+services/ai/**/__pycache__
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.coverage
+
+# Build & Runtime Artifacts
+apps/web/.next
+apps/web/out
+apps/web/build
+apps/web/tsconfig.tsbuildinfo
+services/ai/artifacts
+celerybeat-schedule*
+
+# Git & Docs
+.git
+.gitignore
+docs
+*.md
+
+# Environment, Secrets & Backups
+.env
+.env.*
+!.env.example
+*.dump
+*.bak
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+*.sqlite

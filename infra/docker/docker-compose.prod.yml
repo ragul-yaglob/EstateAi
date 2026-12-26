@@ -1,0 +1,175 @@
+name: estateai-prod
+
+x-ai-env: &ai-common-env
+  AI_ENVIRONMENT: ${AI_ENVIRONMENT:-production}
+  AI_SERVICE_HOST: 0.0.0.0
+  AI_SERVICE_PORT: 8000
+  DATABASE_URL: ${DATABASE_URL}
+  DIRECT_URL: ${DIRECT_URL:-}
+  REDIS_URL: ${REDIS_URL}
+  CELERY_BROKER_URL: ${CELERY_BROKER_URL}
+  CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND}
+  INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.1:8b}
+  EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
+  WEB_INTERNAL_URL: http://web:3000
+
+services:
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3100}
+    image: estateai/web:${IMAGE_TAG:-latest}
+    container_name: estateai-prod-web
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env.production
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3100}
+      AI_SERVICE_URL: http://ai:8000
+      DATABASE_URL: ${DATABASE_URL}
+      DIRECT_URL: ${DIRECT_URL:-}
+      REDIS_URL: ${REDIS_URL}
+      SESSION_SECRET: ${SESSION_SECRET}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
+      ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
+      WHATSAPP_API_VERSION: ${WHATSAPP_API_VERSION:-v20.0}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      DEFAULT_SMTP_HOST: ${DEFAULT_SMTP_HOST:-}
+      DEFAULT_SMTP_PORT: ${DEFAULT_SMTP_PORT:-587}
+      DEFAULT_SMTP_FROM: ${DEFAULT_SMTP_FROM:-}
+    ports:
+      - "${WEB_PROD_BIND_IP:-127.0.0.1}:${WEB_PROD_PORT:-3100}:3000"
+    depends_on:
+      ai:
+        condition: service_healthy
+    networks:
+      - estateai-prod-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  ai:
+    build:
+      context: ../../services/ai
+      dockerfile: Dockerfile
+    image: estateai/ai:${IMAGE_TAG:-latest}
+    container_name: estateai-prod-ai
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env.production
+        required: false
+    environment:
+      <<: *ai-common-env
+    expose:
+      - "8000"
+    volumes:
+      - estateai-prod-ai-artifacts:/app/artifacts
+    networks:
+      - estateai-prod-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  celery-worker-workflows:
+    build:
+      context: ../../services/ai
+      dockerfile: Dockerfile.worker
+    image: estateai/ai-worker:${IMAGE_TAG:-latest}
+    container_name: estateai-prod-worker-workflows
+    restart: unless-stopped
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "celery", "--concurrency=2"]
+    env_file:
+      - path: ../../.env.production
+        required: false
+    environment:
+      <<: *ai-common-env
+    depends_on:
+      ai:
+        condition: service_healthy
+    networks:
+      - estateai-prod-network
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$${HOSTNAME} --timeout=5 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+
+  celery-worker-ml:
+    build:
+      context: ../../services/ai
+      dockerfile: Dockerfile.worker
+    image: estateai/ai-worker:${IMAGE_TAG:-latest}
+    container_name: estateai-prod-worker-ml
+    restart: unless-stopped
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "ml_predict,ml_embed,ml_train", "--concurrency=2"]
+    env_file:
+      - path: ../../.env.production
+        required: false
+    environment:
+      <<: *ai-common-env
+    volumes:
+      - estateai-prod-ai-artifacts:/app/artifacts
+    depends_on:
+      ai:
+        condition: service_healthy
+    networks:
+      - estateai-prod-network
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$${HOSTNAME} --timeout=5 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+
+  celery-beat:
+    build:
+      context: ../../services/ai
+      dockerfile: Dockerfile.beat
+    image: estateai/ai-beat:${IMAGE_TAG:-latest}
+    container_name: estateai-prod-beat
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env.production
+        required: false
+    environment:
+      <<: *ai-common-env
+    volumes:
+      - estateai-prod-beat-run:/app/run
+    depends_on:
+      ai:
+        condition: service_healthy
+    networks:
+      - estateai-prod-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys; sys.exit(0 if os.path.exists('/app/run/celerybeat.pid') else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+networks:
+  estateai-prod-network:
+    name: estateai-prod-network
+    driver: bridge
+
+volumes:
+  estateai-prod-ai-artifacts:
+    name: estateai-prod-ai-artifacts
+  estateai-prod-beat-run:
+    name: estateai-prod-beat-run

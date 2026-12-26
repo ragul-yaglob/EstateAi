@@ -455,3 +455,287 @@ All four migrations are strictly additive (no `DROP`, `TRUNCATE`, or destructive
 | **Commit 3** | `ed0c1d76c7bb312875a315aa7fb41ec4323ec713` | `47` | `feat(properties,crm,appointments): add property media/assignments, CRM import/export, and appointment lifecycle` |
 | **Commit 4** | `70ec983c5cf2e7d761eb89f411eaf9bde72e4f52` | `76` | `feat(workflows,ai,ml,campaigns,ops): harden workflows, AI approvals, ML freshness, campaigns, and operations reliability` |
 | **Commit 5** | *(head of this commit)* | `5` | `docs(release): update navigation shell, architecture docs, and master status` |
+
+## Production Engineering — Phase 2: Production Dockerfiles
+
+### 1. Created Files (Local Dev Configuration Unchanged)
+- **Root & Service Build Exclusions:** `.dockerignore`, `apps/web/.dockerignore`, `services/ai/.dockerignore` (exclude `node_modules`, `.next`, `.venv`, `__pycache__`, `artifacts/`, `.env` / `.env.*`, `*.dump`, `*.bak`, `*.pem`, `*.key`, `*.log`, `celerybeat-schedule*`).
+- **`apps/web/Dockerfile` (Next.js Web/API):**
+  - Multi-stage `node:22-alpine` (`deps` -> `builder` -> `runner`).
+  - Installs locked deps (`npm ci`), generates Prisma Client (`npx prisma generate`), builds Next.js (`npm run build`), prunes devDependencies (`npm prune --omit=dev`), and preserves `.prisma` client.
+  - Non-root user `nextjs` (`uid 1001`), `PORT=3000`, `HOSTNAME=0.0.0.0`, `HEALTHCHECK` on `http://127.0.0.1:3000/api/v1/health`, and `CMD ["./node_modules/.bin/next", "start", "-H", "0.0.0.0", "-p", "3000"]`.
+- **`services/ai/Dockerfile` (Python FastAPI AI Service):**
+  - Multi-stage `python:3.13-slim` (`builder` venv `/opt/venv` from `requirements.txt` + `requirements-ml.txt` -> `runner` with runtime `libgomp1` for LightGBM).
+  - Non-root user `appuser` (`uid 1001`), writable `/app/artifacts/{models,onnx_cache}`, `EXPOSE 8000`, `HEALTHCHECK` on `http://127.0.0.1:8000/health`, and `CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]`.
+- **`services/ai/Dockerfile.worker` (Celery Worker):**
+  - Same multi-stage `python:3.13-slim` + non-root `appuser` (`uid 1001`), `HEALTHCHECK` via `celery -A app.worker.celery_app inspect ping`, and separate worker command `-Q celery,ml_predict,ml_embed,ml_train --concurrency=2`.
+- **`services/ai/Dockerfile.beat` (Celery Beat Scheduler):**
+  - Same multi-stage `python:3.13-slim` + non-root `appuser` (`uid 1001`) with writable `/app/run` for `--schedule=/app/run/celerybeat-schedule` and `--pidfile=/app/run/celerybeat.pid`, `HEALTHCHECK` on `/app/run/celerybeat.pid`.
+
+### 2. Verification & Blockers
+- **Dockerfile Lint & Syntax (`docker build --check`):** Passed with **0 warnings / 0 errors** across all 4 Dockerfiles (`apps/web/Dockerfile`, `services/ai/Dockerfile`, `services/ai/Dockerfile.worker`, `services/ai/Dockerfile.beat`).
+- **Existing Containers:** `estateai-postgres`, `estateai-redis`, `edubridge-mysql`, and `edubridge-redis` remain untouched.
+- **Remaining Phase 2 / Next-Phase Items:** Full image build & container smoke tests (`docker build` + production Compose / reverse-proxy / TLS / secret management) are deferred to Production Engineering Phase 3+.
+
+## Production Engineering — Phase 3: Production Docker Compose
+
+### 1. Created Files (Dev Compose `infra/docker/docker-compose.yml` Unchanged)
+- **`infra/docker/docker-compose.prod.yml` (`name: estateai-prod`):**
+  - **`web` (`apps/web/Dockerfile`):** Binds `${WEB_PROD_BIND_IP:-127.0.0.1}:${WEB_PROD_PORT:-3100}:3000` (avoids dev `:3000`), connects internally to `http://ai:8000`, waits on `ai` `service_healthy`, `restart: unless-stopped`, `HEALTHCHECK` on `/api/v1/health`.
+  - **`ai` (`services/ai/Dockerfile`):** Internal-only (`expose: ["8000"]`, avoids dev `:8000`), mounts `estateai-prod-ai-artifacts:/app/artifacts`, `restart: unless-stopped`, `HEALTHCHECK` on `/health`.
+  - **`celery-worker-workflows` (`services/ai/Dockerfile.worker`):** Dedicated workflow queue (`-Q celery --concurrency=2`), waits on `ai` `service_healthy`.
+  - **`celery-worker-ml` (`services/ai/Dockerfile.worker`):** Dedicated ML queues (`-Q ml_predict,ml_embed,ml_train --concurrency=2`), mounts shared `estateai-prod-ai-artifacts:/app/artifacts`, waits on `ai` `service_healthy`.
+  - **`celery-beat` (`services/ai/Dockerfile.beat`):** Single Beat scheduler with persistent `estateai-prod-beat-run:/app/run`, waits on `ai` `service_healthy`.
+  - **External DB & Redis + Secret Hygiene:** Uses external `DATABASE_URL`, `DIRECT_URL`, `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` and optional `../../.env.production` (`required: false`) with zero hardcoded secrets. Dedicated bridge network `estateai-prod-network`.
+- **`infra/docker/env.production.example`:** Production environment-variable template documenting external PostgreSQL (`sslmode=require`), Redis, cryptographic secrets, `NEXT_PUBLIC_APP_URL`, AI runtime, and disabled/SIMULATED communication settings.
+
+### 2. Verification
+- `docker compose -f infra/docker/docker-compose.prod.yml --env-file infra/docker/env.production.example config --quiet` passed with **exit code 0**.
+- Verified resolved services (`ai`, `celery-beat`, `celery-worker-ml`, `celery-worker-workflows`, `web`) and named volumes (`estateai-prod-beat-run`, `estateai-prod-ai-artifacts`) without starting, stopping, or modifying any containers.
+
+## Production Engineering — Phase 4: Supabase Database Connectivity Verification
+
+| Check | Status | Error Category / Observed Result (Credentials Redacted) |
+|---|---|---|
+| **`DATABASE_URL` (`aws-1-ap-south-1.pooler.supabase.com:5432`, `sslmode=require`)** | **FAIL** | **Authentication Failure (`P1000`):** Network reached the Supabase pooler, but authentication failed (`provided database credentials for postgres are not valid`). |
+| **`DIRECT_URL` (`db.<project-ref>.supabase.co:5432`, `sslmode=require`)** | **FAIL** | **Host Unreachable (`P1001`):** Could not reach `db.<project-ref>.supabase.co:5432` (typical on IPv4-only networks where Supabase direct `db.*` hosts are IPv6-only). |
+| **Read-Only DB Checks (`version`, `current_database`, `current_user`, `vector`, tables, `_prisma_migrations`)** | **BLOCKED** | Not executed because both `DATABASE_URL` and `DIRECT_URL` failed to connect. |
+| **Repeat Verification (`16:59`, updated env files)** | **FAIL** | `DATABASE_URL` (`aws-1-ap-south-1.pooler.supabase.com:5432`, Session Pooler): **FAIL** (`P1000` invalid credentials for `postgres`). `DIRECT_URL` (`db.<project-ref>.supabase.co:5432`, direct / not Session Pooler): **FAIL** (`P1001` unreachable). Read-only `SELECT` checks remain **BLOCKED**. |
+| **Final Pre-Migration Verification (`17:08`, Mumbai Session Pooler + `sslmode=require`)** | **PASS** | Both `DATABASE_URL` and `DIRECT_URL` synchronized to `aws-1-ap-south-1.pooler.supabase.com:5432` (`sslmode=require`) across `.env`, `apps/web/.env`, and `.env.production`. Both passed `SELECT 1` (`PostgreSQL 17.12`, `vector` installed, `0` public tables, `_prisma_migrations=false`). |
+
+## Production Engineering — Phase 5: Supabase Database Migration Planning
+
+### 1. Migration Inventory (`0001`–`0015`, Strictly Sequential)
+- `0001_stage1_foundation` (143 lines): `pgcrypto` + `vector` extensions, core auth/tenant tables (`2` RLS tables).
+- `0002_stage2_dashboard_core` (179 lines): properties, customers, leads, follow-ups, communications (`7` RLS tables).
+- `0003_stage3_crm` (115 lines): CRM activities, notes, interests (`2` RLS tables).
+- `0004_stage4_whatsapp` (125 lines): WhatsApp config, conversations, messages, templates (`3` RLS tables).
+- `0005_stage5_email` (126 lines): Email config, messages, templates, suppressions (`3` RLS tables).
+- `0006_stage6_voice` (169 lines): Voice config, calls, transcripts, DND/consent (`3` RLS tables).
+- `0007_stage7_workflows` (325 lines): Workflows, versions, runs, approvals, dispatches, triggers/functions (`6` RLS tables, `4` fn/triggers).
+- `0008_stage7_approval_clock_timestamp` (15 lines): Updates approval-expiration trigger to `clock_timestamp()`.
+- `0009_stage8_ai_agents` (321 lines): 8 AI tables, `tsvector`+`GIN`, `vector(384)`, `ENABLE+FORCE RLS` (`8` tables).
+- `0010_stage9_ml_intelligence` (347 lines): 7 ML/vector tables, `vector(384)` + `hnsw`, `ENABLE+FORCE RLS` (`7` tables).
+- `0011_stage10_appointments_campaigns` (353 lines): Appointments, reminders, campaigns, `ENABLE+FORCE RLS`.
+- `0012_in_app_notifications` (46 lines): `NotificationType` + `notifications` (`ENABLE+FORCE RLS`).
+- `0013_user_invitations` (46 lines): `user_invitations` + token-hash GUC RLS (`ENABLE+FORCE RLS`).
+- `0014_password_reset_tokens` (42 lines): `password_reset_tokens` + token-hash GUC RLS (`ENABLE+FORCE RLS`).
+- `0015_property_listing_assignments_media` (88 lines): `PropertyListingType`, `property_assignments`, `property_media` (`BYTEA`, `ENABLE+FORCE RLS`).
+
+### 2. Supabase PostgreSQL 17 Compatibility & Empty-State Verification
+- **Target State Confirmed:** `publicTables = 0`, `hasPrismaMigrations = false`.
+- **PostgreSQL & Extensions:** `PostgreSQL 17.12` (`aarch64-linux`), `search_path = "public, extensions"`. Required extensions are already pre-installed in `extensions` (`pgcrypto 1.3`, `vector 0.8.2`, `uuid-ossp 1.1`, `plpgsql 1.0`), so `CREATE EXTENSION IF NOT EXISTS ...` in `0001` is safe without superuser.
+- **Role Privileges:** Connected `postgres` role has `rolsuper = false`, `rolcreaterole = true`, `rolcreatedb = true`, `rolbypassrls = true`.
+
+### 3. Security, Risks & Rollback Limitations
+- **`BYPASSRLS` Caveat (HIGH Security Note):** Because Supabase's `postgres` role has `rolbypassrls = true`, RLS policies are bypassed when `DATABASE_URL` connects as `postgres` (application-layer `where: { companyId }` + `runInTenantTransaction` still enforce isolation). For DB-enforced RLS in production, configure a dedicated `NOBYPASSRLS` role for `DATABASE_URL` while keeping `postgres` on `DIRECT_URL` for migrations.
+- **Early-Stage `FORCE RLS` Note:** Migrations `0001`–`0007` use `ENABLE ROW LEVEL SECURITY` (without `FORCE`), whereas `0009`–`0015` use both `ENABLE` and `FORCE`.
+- **Rollback Limitation:** Prisma migrations are forward-only; however, each migration file runs in a transaction on an empty target DB, so a mid-flight failure rolls back cleanly.
+
+### 4. Sequential Execution Plan & Readiness Decision
+1. Re-confirm `publicTables = 0` and `npx prisma migrate status` against Supabase (`DIRECT_URL` Session Pooler).
+2. Execute `npx prisma migrate deploy` from `apps/web` (applies `0001` through `0015` sequentially).
+3. Verify `npx prisma migrate status` (`15` applied, `0` pending) and read-only table/RLS/extension counts.
+4. **Final Readiness:** **READY** for authorized migration execution (`npx prisma migrate deploy`) onto the empty Supabase Mumbai database.
+
+## Production Engineering — Phase 6: Supabase Migration Execution (`0001`–`0015`)
+
+| Check | Status | Observed Evidence |
+|---|---|---|
+| **`npx prisma migrate deploy`** | **PASS** | Executed from `apps/web` against Supabase Mumbai Session Pooler (`aws-1-ap-south-1.pooler.supabase.com:5432`). Applied `0001_stage1_foundation` through `0015_property_listing_assignments_media` sequentially (`All migrations have been successfully applied.`). |
+| **`npx prisma migrate status`** | **PASS** | `15 migrations found in prisma/migrations` -> `Database schema is up to date!` (`0` pending). |
+| **Post-Migration Verification** | **PASS** | `finishedMigrations=15`, `publicTables=64`, `rlsEnabledTables=64`, `rlsForcedTables=32`, `rlsPolicies=58`, `hasVector=true` (`pgvector` available). |
+
+## Production Engineering — Phase 7: Supabase Production Database Security Plan
+
+### 1. Inspected State
+- All `64` tables in `public` are owned by `postgres` (`rolbypassrls = true`, `rolsuper = false`).
+- `public` and `extensions` (`vector`, `pgcrypto`, `uuid-ossp`) schemas exist; `runInTenantTransaction` in `apps/web/src/server/db/prisma.ts` sets `app.is_super_admin` and `app.current_company_id` transaction-locally (`set_config(..., true)`).
+
+### 2. Minimal SQL Plan (Execution Order — Not Executed)
+```sql
+-- 1. Create dedicated non-superuser, NOBYPASSRLS runtime role (replace placeholder password)
+CREATE ROLE estateai_app WITH LOGIN PASSWORD '<STRONG_GENERATED_PASSWORD>'
+  NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+
+-- 2. Grant schema usage (public + Supabase extensions schema for pgvector/pgcrypto)
+GRANT USAGE ON SCHEMA public, extensions TO estateai_app;
+
+-- 3. Grant least-privilege DML/sequence/function access on existing objects (no DDL, no _prisma_migrations write)
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO estateai_app;
+REVOKE INSERT, UPDATE, DELETE ON TABLE public._prisma_migrations FROM estateai_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO estateai_app;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public, extensions TO estateai_app;
+
+-- 4. Ensure future migrations run by postgres grant runtime access automatically
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO estateai_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO estateai_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT EXECUTE ON FUNCTIONS TO estateai_app;
+```
+
+### 3. Required Environment Variable Changes
+- **`DATABASE_URL` (Runtime — `.env`, `apps/web/.env`, `.env.production`):** Switch username to `estateai_app.<project-ref>` with `<STRONG_GENERATED_PASSWORD>` on `aws-1-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require`.
+- **`DIRECT_URL` (Migrations):** Keep `postgres.<project-ref>` on `aws-1-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require`.
+
+### 4. Compatibility Risks
+1. **Unscoped `prisma.*` Queries Outside `runInTenantTransaction`:** Under `NOBYPASSRLS`, any query executed directly on `prisma` without setting `app.current_company_id`, `app.is_super_admin`, or token-hash GUCs will return `0` rows / fail RLS `WITH CHECK`. Verify login, session lookup, and background workers after cutover.
+2. **Supavisor Username Format:** Session Pooler requires `<role>.<project-ref>` (`estateai_app.<project-ref>`).
+3. **`_prisma_migrations` Protection:** `REVOKE INSERT, UPDATE, DELETE ON public._prisma_migrations` prevents runtime tampering while `postgres` retains migration privileges.
+
+### 5. Safe Rollback SQL
+```sql
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLES FROM estateai_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  REVOKE USAGE, SELECT ON SEQUENCES FROM estateai_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  REVOKE EXECUTE ON FUNCTIONS FROM estateai_app;
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM estateai_app;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM estateai_app;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public, extensions FROM estateai_app;
+REVOKE USAGE ON SCHEMA public, extensions FROM estateai_app;
+DROP ROLE IF EXISTS estateai_app;
+```
+
+### 6. Targeted `NOBYPASSRLS` Compatibility Check (`FAIL — Fixes Required Before Cutover`)
+- **Result:** **FAIL** — Switching `DATABASE_URL` to `estateai_app` (`NOBYPASSRLS`) right now **would break authentication, sessions, voice global controls, and Super-Admin platform metrics**:
+  1. **6 Tables Have `ENABLE ROW LEVEL SECURITY` with `0` Policies (Supabase `rls_auto_enable`):** `companies`, `users`, `sessions`, `global_voice_dnds`, `platform_voice_controls`, and `_prisma_migrations`. In PostgreSQL, RLS enabled with `0` policies = **DENY ALL** for any `NOBYPASSRLS` non-owner role, breaking login, registration, session validation, and voice DND/kill-switch checks.
+  2. **Unscoped `prisma.*` Queries Outside `runInTenantTransaction`:**
+     - `apps/web/src/server/security/session.ts` (`prisma.session.create`/`findUnique`/`updateMany`) and `apps/web/src/server/services/auth.service.ts` (`prisma.user.findUnique`/`update` and `$transaction` for register/invite/reset) do not set `app.is_super_admin` or `app.current_company_id`.
+     - `apps/web/src/server/workflows/worker-health.ts` (`lines 166–180`) and `apps/web/src/server/services/system-reliability.service.ts` (`lines 152–164` when `companyId === null`) query directly on `prisma` without `runInTenantTransaction`.
+  3. **Python AI / Celery:** **PASS** — `0` direct PostgreSQL connections; Python uses Redis and Next.js HTTP APIs only.
+  4. **SQL Grant Refinement:** Remove unnecessary `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public, extensions` (only `enforce_workflow_approval_expiration`, `prevent_published_workflow_version_mutation`, and Supabase `SECURITY DEFINER` `rls_auto_enable` exist in `public`); keep table DML (with `_prisma_migrations` write revoke), sequence grants, `postgres` as migration role, and the existing rollback SQL.
+- **Required Fixes Before `estateai_app` Cutover:**
+  1. Add appropriate RLS policies on `companies`, `users`, `sessions`, `global_voice_dnds`, and `platform_voice_controls`.
+  2. Bind transaction-local context (`applyTenantContext` / `runInTenantTransaction`) in `session.ts`, `auth.service.ts`, and `SUPER_ADMIN` platform-wide queries in `worker-health.ts` / `system-reliability.service.ts`.
+
+### 7. Implemented `NOBYPASSRLS` Compatibility Fixes (Local Code & Prepared Migration Only)
+- **Migration `0016_noby_pass_rls_policies` (`apps/web/prisma/migrations/0016_noby_pass_rls_policies/migration.sql`):** Prepared least-privilege `ENABLE + FORCE ROW LEVEL SECURITY` policies for `companies`, `users`, `sessions`, `global_voice_dnds`, and `platform_voice_controls` (no broad `USING (true)` policies; not yet applied to Supabase).
+- **Transaction Context Fixes:**
+  - `apps/web/src/server/security/session.ts`: Bound `app.session_token_hash`, `app.auth_user_id`, and `applyTenantContext` inside `prisma.$transaction` for session creation, lookup, and revocation.
+  - `apps/web/src/server/services/auth.service.ts`: Bound `app.auth_login_email`, `app.auth_registration`, `app.auth_user_id`, and `applyTenantContext` inside transactions for registration, login, and password reset.
+  - `apps/web/src/server/workflows/worker-health.ts` & `apps/web/src/server/services/system-reliability.service.ts`: Routed `SUPER_ADMIN` (`companyId = null`) queue and runtime metric counts through `runInTenantTransaction(null, true, ...)`.
+  - `apps/web/src/server/services/voice.service.ts`: Bound `app.voice_global_read` for `getPlatformVoiceControl()` and routed global DND/control mutations & lookups through `runInTenantTransaction` / `tx`.
+- **Verification:**
+  - `noby-pass-rls.test.ts` + `auth-lifecycle.test.ts` + `system-reliability.test.ts` + `voice.test.ts` + `tenant-isolation.test.ts`: **5 files, 27 tests passed**.
+  - `npx tsc --noEmit`: **0 errors**; targeted `next lint`: **0 errors / 0 warnings**.
+- **Remaining Blockers Before `DATABASE_URL` Cutover:**
+  1. Authorized execution of migration `0016_noby_pass_rls_policies` on Supabase (`postgres` role).
+  2. Authorized creation of `estateai_app` (`NOBYPASSRLS`) role on Supabase and switching `DATABASE_URL` to `estateai_app.<project-ref>`.
+
+### 8. Phase 7 Final Security Review (`PASS`)
+- **Cross-Tenant Isolation:** `PASS` — `0016_noby_pass_rls_policies` scopes `companies`, `users`, and `sessions` strictly to `app.current_company_id`, `app.is_super_admin`, or single-row auth/session token GUCs; `global_voice_dnds` and `platform_voice_controls` allow authenticated/global reads and restrict writes strictly to `app.is_super_admin = 'true'`.
+- **Login / Session / Audit Bootstrap:** `PASS` — `session.ts`, `auth.service.ts`, `audit.service.ts` (`writeAuditLog`), `voice.service.ts`, `worker-health.ts`, and `system-reliability.service.ts` all establish transaction-local context.
+- **GUC Spoofing & Pooling Safety:** `PASS` — All `set_config(..., true)` calls are transaction-local (`is_local = true`), auto-clearing on `COMMIT`/`ROLLBACK`, and populated only server-side.
+- **Migration Ordering & Rollback:** `PASS` — `0016` sequentially follows `0015` using idempotent `DROP POLICY IF EXISTS` + `CREATE POLICY`; rollback SQL cleanly revokes grants and drops `estateai_app`.
+- **Readiness:** **READY** for authorized `0016` migration deployment and `estateai_app` (`NOBYPASSRLS`) role creation on Supabase.
+
+### 9. Supabase Migration `0016_noby_pass_rls_policies` Execution (`PASS`)
+- **`npx prisma migrate deploy`:** Applied `0016_noby_pass_rls_policies` against Supabase Mumbai (`aws-1-ap-south-1.pooler.supabase.com:5432`).
+- **`npx prisma migrate status`:** `16 migrations found in prisma/migrations` -> `Database schema is up to date!` (`0` pending).
+- **RLS & Policy Verification:**
+  - `companies`: `rls_enabled=true`, `rls_forced=true`, `policy_count=3`
+  - `users`: `rls_enabled=true`, `rls_forced=true`, `policy_count=3`
+  - `sessions`: `rls_enabled=true`, `rls_forced=true`, `policy_count=3`
+  - `global_voice_dnds`: `rls_enabled=true`, `rls_forced=true`, `policy_count=2`
+  - `platform_voice_controls`: `rls_enabled=true`, `rls_forced=true`, `policy_count=2`
+  - `_prisma_migrations`: `0016_noby_pass_rls_policies` (`completed=true`, `rolled_back_at=null`).
+- **Remaining Step (Pending Explicit Authorization):** Create `estateai_app` (`NOBYPASSRLS`) role on Supabase and switch `DATABASE_URL` to `estateai_app.<project-ref>`.
+
+### 10. Supabase `estateai_app` Runtime Role Creation & Verification (`PASS`)
+- **Password Storage:** Generated 32-byte random hex password and encrypted outside the repository via Windows DPAPI (`CurrentUser`) at `C:\Users\ADMIN\.gemini\antigravity\brain\04a32bc9-b75a-4d79-8028-23bf215c525e\scratch\estateai_app.dpapi` (`294` bytes, never printed).
+- **Role Attributes Verified (`pg_roles`):** `rolname=estateai_app`, `rolcanlogin=true`, `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolreplication=false`, `rolbypassrls=false`.
+- **Permissions & `_prisma_migrations` Lock:** Granted `USAGE` on `public, extensions`, table DML on `public`, sequence `USAGE, SELECT` on `public`, and `ALTER DEFAULT PRIVILEGES FOR ROLE postgres`. `has_table_privilege('estateai_app', 'public._prisma_migrations', 'SELECT'|'INSERT')` = `false`/`false` (`permission denied` confirmed).
+- **Connection & `NOBYPASSRLS` Test:** Connected via Supabase Mumbai Session Pooler (`aws-1-ap-south-1.pooler.supabase.com:5432?sslmode=require`) as `estateai_app.<project-ref>`: `current_user=estateai_app`, `session_user=estateai_app`, `companiesWithoutContext=0` (RLS enforced).
+- **Remaining Step (Pending Explicit Authorization):** Switch `DATABASE_URL` in `.env`, `apps/web/.env`, and `.env.production` to `estateai_app.<project-ref>` (keeping `DIRECT_URL` on `postgres.<project-ref>`).
+
+### 11. `DATABASE_URL` Runtime Role Cutover (`PASS`)
+- **Updated Env Files (Git-Ignored, Secrets Redacted):** `.env`, `apps/web/.env`, and `.env.production` `DATABASE_URL` switched to `estateai_app.<project-ref>` on `aws-1-ap-south-1.pooler.supabase.com:5432?sslmode=require` (identical SHA-256 prefix `F50C82725F92`), while `DIRECT_URL` remains unchanged on `postgres.<project-ref>` (identical SHA-256 prefix `F518DAE5A62C`).
+- **Read-Only Connection Verification:** `current_user=estateai_app`, `rolbypassrls=false`, `has_vector=true`, and unscoped `companies`/`users`/`leads` counts without tenant context all returned `0`.
+- **Remaining Blockers:** None for Supabase `NOBYPASSRLS` database security. (Next operational steps when authorized: commit Phase 2/3/7 files, build & smoke-test production containers, and keep live external comms/payments disabled until provider onboarding.)
+
+## Production Engineering — Phase 8: Production Docker Image Build (BUILD ONLY)
+
+- **Build Adjustment (`apps/web/Dockerfile`):** Added build-stage-only placeholder env vars (`DATABASE_URL`, `SESSION_SECRET`, `INTERNAL_SERVICE_SECRET`) on `RUN npm run build` inside the `builder` stage so Next.js `getServerEnv()` passes `Collecting page data` without baking secrets into the `runner` stage.
+- **Image Build & Inspection Results (`docker build` + `docker image inspect`):**
+
+| Image Tag | Status | Size | Non-Root User | Exposed Ports | Healthcheck |
+|---|---|---:|---|---|---|
+| `estateai-web:phase8` | **PASS** | `1.48 GB` | `nextjs` | `3000/tcp` | `GET http://127.0.0.1:3000/api/v1/health` |
+| `estateai-ai:phase8` | **PASS** | `1.07 GB` | `appuser` | `8000/tcp` | `GET http://127.0.0.1:8000/health` |
+| `estateai-worker:phase8` | **PASS** | `1.07 GB` | `appuser` | `—` | `celery -A app.worker.celery_app inspect ping` |
+| `estateai-beat:phase8` | **PASS** | `1.07 GB` | `appuser` | `—` | `/app/run/celerybeat.pid` check |
+
+- **Containers & Safety:** Build-only; no containers were started, stopped, restarted, or deleted (`estateai-postgres`, `estateai-redis`, `edubridge-mysql`, `edubridge-redis` untouched).
+
+## Production Engineering — Phase 8.2: Production Container Preflight (READ-ONLY)
+
+| Preflight Check | Status | Observed Evidence |
+|---|---|---|
+| **1. Compose Project Isolation** | **PASS** | `name: estateai-prod`, `estateai-prod-network`, `estateai-prod-ai-artifacts`, `estateai-prod-beat-run` do not collide with `estateai` or `edubridge`. |
+| **2. Container-Name Conflicts** | **PASS** | `estateai-prod-{web,ai,worker-workflows,worker-ml,beat}` have `0` conflicts with `docker ps -a`. |
+| **3. Port Conflicts** | **PASS** | `127.0.0.1:3100` (`Port3100InUse=False`), `ai` internal `8000` only; zero conflicts with `5432`, `6380`, `3307`, `6379`. |
+| **4. `DATABASE_URL` Uses `estateai_app`** | **PASS** | `.env.production` `DATABASE_URL` -> `RolePrefix=estateai_app`, `aws-1-ap-south-1.pooler.supabase.com:5432`. |
+| **5. `DIRECT_URL` Uses `postgres`** | **PASS** | `.env.production` `DIRECT_URL` -> `RolePrefix=postgres`, `aws-1-ap-south-1.pooler.supabase.com:5432`. |
+| **6. Comms & Payments Disabled** | **PASS** | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `DEFAULT_SMTP_HOST`, `VOICE_GLOBAL_EMERGENCY_DISABLE` empty/disabled; billing read-only. |
+| **7. Healthchecks, Dependencies & Networking** | **FAIL (Blocker)** | `docker compose ... config --quiet` exited `0`, **but** `.env.production` has `REDIS_URL`/`CELERY_*` pointing to `localhost:6380`, `OLLAMA_BASE_URL` pointing to `localhost:11434`, and `NEXT_PUBLIC_APP_URL` pointing to `localhost:3000`. Inside containers, `localhost` cannot reach host Redis (`6380`), and `WEB_PROD_PORT` is `3100`. |
+
+### Host Service Endpoint Verification (`17:46`, Read-Only)
+- **Redis (`6380`):** **PASS** — `estateai-redis` returned `PONG`; listening on `127.0.0.1:6380` / `::1:6380`.
+- **Ollama (`11434`):** **PASS** — `http://127.0.0.1:11434/api/tags` returned `HTTP 200` (`441` bytes); listening on `127.0.0.1:11434`.
+- **Docker Desktop `host.docker.internal`:** **PASS** — `OperatingSystem=Docker Desktop` (`ServerVersion=29.9.2`) supports `host.docker.internal` forwarding to Windows host loopback.
+- **Required `.env.production` Updates Before Smoke Start:**
+  - `REDIS_URL="redis://host.docker.internal:6380/0"`
+  - `CELERY_BROKER_URL="redis://host.docker.internal:6380/1"`
+  - `CELERY_RESULT_BACKEND="redis://host.docker.internal:6380/2"`
+  - `OLLAMA_BASE_URL="http://host.docker.internal:11434"`
+  - `NEXT_PUBLIC_APP_URL="http://localhost:3100"` (matches `WEB_PROD_PORT=3100`)
+
+### Production Host URLs Updated (`17:47`, `PASS`)
+- Updated only `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `OLLAMA_BASE_URL`, and `NEXT_PUBLIC_APP_URL` in `.env.production` (preserving all other variables).
+- Verified `DATABASE_URL` still uses `estateai_app` (hash `F50C82725F92`), `DIRECT_URL` still uses `postgres` (hash `F518DAE5A62C`), and `docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.production config --quiet` exited `0`.
+
+## Production Engineering — Phase 8.3: Isolated Production Container Smoke Test (`PASS`)
+
+- **Startup & Isolation:** Tagged Phase 8 images (`estateai/{web,ai,ai-worker,ai-beat}:latest`) and started `estateai-prod` via `docker compose -p estateai-prod -f infra/docker/docker-compose.prod.yml --env-file .env.production up -d --no-build`.
+- **Service Verification:**
+  - `estateai-prod-web`: **PASS** — `(healthy)`, `GET http://127.0.0.1:3100/api/v1/health` returned `200` (`database: connected` via `.env.production` `estateai_app` role, `aiService.reachable: true`).
+  - `estateai-prod-ai`: **PASS** — `(healthy)`, `/health` (`ok`) and `/ready` (`ollama: ok`, `models_count: 1`, `redis: ok`, `workflow_worker: REPORTED`).
+  - `estateai-prod-worker-workflows`: **PASS** — `(healthy)`, `celery inspect ping` -> `OK pong`.
+  - `estateai-prod-worker-ml`: **PASS** — `(healthy)`, `celery inspect ping` -> `OK pong` (`2 nodes online`).
+  - `estateai-prod-beat`: **PASS** — `(healthy)`, Beat 30s heartbeat reported in Redis (`workflow_worker: REPORTED`).
+- **Cleanup:** Stopped only the 5 `estateai-prod-*` containers (`Exited (0)`, containers and volumes preserved). `edubridge-mysql`, `edubridge-redis`, `estateai-postgres`, and `estateai-redis` remained `Up` and untouched.
+
+## Production Engineering — Phase 8.4: Production Configuration & Security Audit (READ-ONLY)
+
+| Audit Category | Status | Findings & Risk Level |
+|---|---|---|
+| **1. Environment Security** | **PASS** | `SESSION_SECRET`, `INTERNAL_SERVICE_SECRET`, and `ENCRYPTION_MASTER_KEY` are 64-char non-placeholder secrets (`IsPlaceholder=False`); `.env`, `apps/web/.env`, `.env.production` are git-ignored; `0` secrets in tracked/untracked files. |
+| **2. Docker Security** | **PASS** | All 4 images run as non-root (`nextjs`, `appuser`); only `web` binds `127.0.0.1:3100:3000`; `ai` is internal-only (`8000`); isolated `estateai-prod-network` and scoped volumes. |
+| **3. Database Security** | **PASS** | `DATABASE_URL` uses `estateai_app` (`rolbypassrls=false`, `_prisma_migrations` denied); `DIRECT_URL` uses `postgres`; `0001`–`0016` applied on Supabase Mumbai; `64` RLS tables (`0` rows without context). |
+| **4. Application Security** | **PASS** | 5-role RBAC, `runInTenantTransaction` + GUC isolation, `next.config.ts` security headers (`nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy`), FastAPI `/docs` disabled in production (`docs_url=None`, no permissive CORS), `httpOnly`/`sameSite=lax` cookies (`secure` activates on `https://`). |
+| **5. Reliability** | **PASS (with HIGH prod gaps)** | All 5 services have `HEALTHCHECK`s and `restart: unless-stopped`. **HIGH/MEDIUM for public prod:** `REDIS_URL`/`OLLAMA_BASE_URL` target `host.docker.internal` (single-host), no TLS reverse proxy (`NEXT_PUBLIC_APP_URL` is `http://localhost:3100`), no centralized log/APM/alerting, and no verified PITR/backup drill on Supabase. |
+| **6. Git & Deployment Readiness** | **FAIL (Blocker)** | **HIGH:** `main` is `5` commits ahead of `origin/main` with `17` uncommitted Phase 2/3/7/8 files (`6` modified, `11` untracked). Live WhatsApp, Email, Voice, automated auth delivery, and Billing payments remain disabled / `SIMULATED`. |
+
+- **Overall Public Production Readiness:** **NOT READY** (ready as a **local/staging `SIMULATED` MVP**; public production requires committing/pushing release baseline, HTTPS/TLS reverse proxy + `https://` `NEXT_PUBLIC_APP_URL`, managed Redis/monitoring, and approved external communication/billing providers).
+
+## Production Engineering — Phase 9: Complete Git & Release Management (COMPLETE — PASS)
+
+- **Repository & Integrity:** `main` at `1f50c6a` (Commit 6) prior to Commit 7, `6` commits ahead of `origin/main` (`https://github.com/ragul-yaglob/EstateAi.git`), `0` behind (`7` ahead after Commit 7); `git fsck --no-progress` clean (`0` corrupt/missing objects); `0` nested `.git` directories.
+- **Secret Scan, Redaction & Docker Layers:** `0` real secrets in working tree, `git log -p origin/main..main`, or Docker runtime `ENV`s; `0` occurrences of `<project-ref>` identifier remaining in `ESTATEAI_DEVELOPMENT_MASTER_STATUS.md` or any tracked/untracked file; `.env`, `apps/web/.env`, and `.env.production` verified git-ignored (`git check-ignore -v`).
+- **Code Quality & Validation (Re-verified after final code/doc edits):**
+  - `npx prisma validate` (`apps/web`): **PASS**
+  - `npx tsc --noEmit` (`apps/web`): **PASS** (`0` errors)
+  - `npm run lint` (`apps/web`, `next lint`): **PASS** (`0` errors, `0` warnings; unused `mockFindUnique` removed from `tenant-isolation.test.ts`)
+  - `npx vitest run` (`apps/web`): **PASS** (`45` test files, `230` tests passed, `0` failed, `0` skipped)
+  - `pytest -q` (`services/ai`): **PASS** (`29` tests passed in `38.24s`, `0` failed)
+  - `docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.production config --quiet`: **PASS**
+- **Documentation:** `README.md` updated into a complete setup, runtime, database/RLS (`0001`–`0016`, `NOBYPASSRLS`), Docker production, security, backup/recovery, and testing guide using placeholders only.
+- **Local Commits on `main` (Not Pushed):**
+  - Commits 1–5 (Phase 1 baseline): `0e13d2c`, `dbe5a4d`, `ed0c1d7`, `70ec983`, `1e49fe9`
+  - Commit 6 (`8` files): `1f50c6abeebe45e0fa059a97b2b4e601bb3e9362` — `feat(security,rls): add migration 0016 and NOBYPASSRLS transaction context`
+  - Commit 7 (`11` files): `chore(release): add production docker setup, README guide, and Phase 9 status` (Dockerfiles, `.dockerignore`s, `docker-compose.prod.yml`, `env.production.example`, `README.md`, `ESTATEAI_DEVELOPMENT_MASTER_STATUS.md`)
+- **Phase 9 Status:** **PASS — READY for authorized GitHub push** (no GitHub push, release tag, or deployment executed).
