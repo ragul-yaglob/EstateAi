@@ -1,10 +1,14 @@
 import {
   Activity,
+  BarChart3,
+  Bell,
   Bot,
   BrainCircuit,
+  Building2,
   CalendarCheck2,
   CalendarDays,
   Contact,
+  CreditCard,
   FileText,
   GitBranch,
   Kanban,
@@ -13,6 +17,7 @@ import {
   Megaphone,
   MessageSquare,
   PhoneCall,
+  Plug,
   Settings,
   Target,
   Users,
@@ -46,11 +51,23 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
         href: "/console",
         icon: Activity,
       },
+      {
+        label: "Notifications",
+        href: "/console/notifications",
+        icon: Bell,
+        requiredPermission: "notifications:read",
+      },
     ],
   },
   {
     title: "CRM",
     items: [
+      {
+        label: "Properties",
+        href: "/console/properties",
+        icon: Building2,
+        requiredPermission: "properties:read",
+      },
       {
         label: "Leads",
         href: "/console/crm/leads",
@@ -117,6 +134,12 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
         requiredPermission: "campaigns:manage",
       },
       {
+        label: "Campaign Analytics",
+        href: "/console/campaigns/analytics",
+        icon: BarChart3,
+        requiredPermission: "campaigns:manage",
+      },
+      {
         label: "AI Agents",
         href: "/console/ai-agents",
         icon: Bot,
@@ -134,6 +157,18 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
     title: "Administration",
     items: [
       {
+        label: "Integrations",
+        href: "/console/integrations",
+        icon: Plug,
+        requiredPermission: "integrations:manage",
+      },
+      {
+        label: "Billing",
+        href: "/console/billing",
+        icon: CreditCard,
+        requiredPermission: "company:billing:manage",
+      },
+      {
         label: "Team & RBAC",
         href: "/console/team",
         icon: Users,
@@ -150,6 +185,18 @@ export const CONSOLE_NAV_GROUPS: NavGroup[] = [
         href: "/console/settings",
         icon: Settings,
         requiredPermission: "company:settings:write",
+      },
+      {
+        label: "Platform Tenants",
+        href: "/console/tenants",
+        icon: Building2,
+        requiredPermission: "platform:tenants:manage",
+      },
+      {
+        label: "System Reliability",
+        href: "/console/operations",
+        icon: Activity,
+        requiredPermission: "workflows:manage",
       },
     ],
   },

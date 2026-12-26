@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Building2, KeyRound, Shield, Users } from "lucide-react";
 import { redirect } from "next/navigation";
-import { prisma } from "@/server/db/prisma";
+import { runInTenantTransaction } from "@/server/db/prisma";
 import { getAuthContextFromCookies } from "@/server/security/session";
 import { getPermissionsForRole } from "@/server/security/rbac";
 import { PageHeader } from "@/components/layout/page-header";
@@ -27,10 +27,12 @@ export default async function ConsoleOverviewPage() {
 
   const permissions = getPermissionsForRole(ctx.role);
   const [teamCount, auditCount] = ctx.companyId
-    ? await Promise.all([
-        prisma.user.count({ where: { companyId: ctx.companyId } }),
-        prisma.auditLog.count({ where: { companyId: ctx.companyId } }),
-      ])
+    ? await runInTenantTransaction(ctx.companyId, ctx.role === "SUPER_ADMIN", async (tx) =>
+        Promise.all([
+          tx.user.count({ where: { companyId: ctx.companyId } }),
+          tx.auditLog.count({ where: { companyId: ctx.companyId } }),
+        ])
+      )
     : [0, 0];
 
   return (

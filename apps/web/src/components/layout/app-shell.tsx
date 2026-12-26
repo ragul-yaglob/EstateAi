@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CONSOLE_NAV_GROUPS } from "@/components/layout/navigation";
+import { NotificationsMenu } from "@/components/layout/notifications-menu";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
@@ -192,6 +193,7 @@ export function AppShell({ user, permissions, children }: AppShellProps) {
           </div>
 
           <div className="flex shrink-0 items-center gap-3">
+            {permissions.includes("notifications:read") && <NotificationsMenu />}
             <div className="hidden text-right sm:block">
               <p className="text-xs font-medium text-slate-900">{user.fullName}</p>
               <p className="text-[11px] text-slate-500">{user.email}</p>
