@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
+  BarChart3,
   CheckCircle2,
   Clock,
   Eye,
@@ -111,6 +113,7 @@ interface CampaignRecord {
   sentCount: number;
   deliveredCount: number;
   failedCount: number;
+  metadataJson?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
   audiences?: CampaignAudienceRecord[];
@@ -158,6 +161,75 @@ interface AudiencePreviewData {
   eligibleCount: number;
   suppressedCount: number;
   items: PreviewCandidate[];
+}
+
+interface CampaignAssistanceData {
+  objective: string;
+  draft: {
+    name: string;
+    description: string;
+    channel: CommunicationChannel;
+    timezone: string;
+    audience: {
+      name: string;
+      filterJson: Record<string, unknown>;
+    };
+    message: { subject?: string; bodyPreview: string; language: string };
+  };
+  audience: {
+    totalMatched: number;
+    eligibleCount: number;
+    suppressedCount: number;
+    mlSignal: string;
+    scoringCandidates: number;
+  };
+  personalizationExamples: Array<{
+    fullName: string;
+    maskedContact: string | null;
+    bodyPreview: string;
+    subjectPreview?: string;
+  }>;
+  timing: {
+    recommendedLocalHour: number;
+    timezone: string;
+    historicalCampaignCount: number;
+    explanation: string;
+  };
+  followUp: {
+    workflowPresetKey: string;
+    workflowName: string;
+    delayHours: number;
+    requiresStage7Activation: boolean;
+    sendsCommunications: boolean;
+  };
+  aiDecision: {
+    agentRunId: string;
+    executionMode: string;
+    explanation: string;
+    promptInjectionDetected: boolean;
+  };
+}
+
+interface CampaignOptimizationData {
+  metrics: {
+    simulatedSent: number;
+    suppressed: number;
+    audienceSize: number;
+    engagementEvents: number;
+    historicalEngagementRate: number | null;
+    engagementRate: number;
+    suppressionRate: number;
+    historicalCampaignCount: number;
+  };
+  recommendations: Array<{
+    title: string;
+    explanation: string;
+    priority: "HIGH" | "MEDIUM" | "LOW";
+  }>;
+  aiDecision: {
+    executionMode: string;
+    explanation: string;
+  };
 }
 
 interface RecipientRecord {
@@ -289,11 +361,11 @@ export function CampaignsWorkspace({
   const [formAudienceName, setFormAudienceName] = React.useState("Primary Lead Segment");
   const [formLeadStatuses, setFormLeadStatuses] = React.useState<string[]>(["NEW", "QUALIFIED"]);
   const [formLeadSources, setFormLeadSources] = React.useState<string[]>([]);
+  const [formLeadIds, setFormLeadIds] = React.useState<string[]>([]);
   const [formIntent, setFormIntent] = React.useState<string>("");
   const [formLocation, setFormLocation] = React.useState("");
   const [formIncludeLeads, setFormIncludeLeads] = React.useState(true);
   const [formIncludeCustomers, setFormIncludeCustomers] = React.useState(false);
-  const [formRequireOptIn, setFormRequireOptIn] = React.useState(true);
   const [formSubject, setFormSubject] = React.useState("");
   const [formBodyPreview, setFormBodyPreview] = React.useState("");
   const [formTemplateRefId, setFormTemplateRefId] = React.useState("");
@@ -303,6 +375,12 @@ export function CampaignsWorkspace({
   const [previewData, setPreviewData] = React.useState<AudiencePreviewData | null>(null);
   const [previewLoading, setPreviewLoading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const [aiObjective, setAiObjective] = React.useState("");
+  const [aiAssistance, setAiAssistance] = React.useState<CampaignAssistanceData | null>(null);
+  const [aiAssistanceLoading, setAiAssistanceLoading] = React.useState(false);
+  const [followUpLoading, setFollowUpLoading] = React.useState(false);
+  const [optimization, setOptimization] = React.useState<CampaignOptimizationData | null>(null);
+  const [optimizationLoading, setOptimizationLoading] = React.useState(false);
 
   // Detail Modal State
   const [selectedCampaign, setSelectedCampaign] = React.useState<CampaignRecord | null>(null);
@@ -385,15 +463,17 @@ export function CampaignsWorkspace({
     setFormAudienceName("Primary Lead Segment");
     setFormLeadStatuses(["NEW", "QUALIFIED"]);
     setFormLeadSources([]);
+    setFormLeadIds([]);
     setFormIntent("");
     setFormLocation("");
     setFormIncludeLeads(true);
     setFormIncludeCustomers(false);
-    setFormRequireOptIn(true);
     setFormSubject("");
     setFormBodyPreview("Hello! We have new curated properties matching your preferences. Reply YES to schedule a site visit.");
     setFormTemplateRefId("");
     setFormLanguage("en");
+    setAiObjective("");
+    setAiAssistance(null);
     setPreviewData(null);
     setEditorOpen(true);
     void loadTemplates("WHATSAPP");
@@ -414,17 +494,19 @@ export function CampaignsWorkspace({
     setFormAudienceName(aud?.name ?? "Primary Lead Segment");
     setFormLeadStatuses(Array.isArray(fj.leadStatuses) ? (fj.leadStatuses as string[]) : []);
     setFormLeadSources(Array.isArray(fj.leadSources) ? (fj.leadSources as string[]) : []);
+    setFormLeadIds(Array.isArray(fj.leadIds) ? (fj.leadIds as string[]) : []);
     setFormIntent(typeof fj.intent === "string" ? fj.intent : "");
     setFormLocation(typeof fj.preferredLocation === "string" ? fj.preferredLocation : "");
     setFormIncludeLeads(aud?.includeLeads ?? true);
     setFormIncludeCustomers(aud?.includeCustomers ?? false);
-    setFormRequireOptIn(aud?.requireOptIn ?? true);
 
     const msg = camp.messages?.[0];
     setFormSubject(msg?.subject ?? "");
     setFormBodyPreview(msg?.bodyPreview ?? "");
     setFormTemplateRefId(msg?.templateRefId ?? "");
     setFormLanguage(msg?.language ?? "en");
+    setAiObjective("");
+    setAiAssistance(null);
     setPreviewData(null);
     setEditorOpen(true);
     void loadTemplates(camp.channel);
@@ -462,9 +544,86 @@ export function CampaignsWorkspace({
     const filter: Record<string, unknown> = {};
     if (formLeadStatuses.length > 0) filter.leadStatuses = formLeadStatuses;
     if (formLeadSources.length > 0) filter.leadSources = formLeadSources;
+    if (formLeadIds.length > 0) filter.leadIds = formLeadIds;
     if (formIntent) filter.intent = formIntent;
     if (formLocation.trim()) filter.preferredLocation = formLocation.trim();
     return filter;
+  };
+
+  const handleGenerateCampaignAssistance = async () => {
+    setAiAssistanceLoading(true);
+    setError(null);
+    try {
+      const idempotencyKey = `campaign-assist-${crypto.randomUUID()}`;
+      const res = await fetch("/api/v1/campaigns/ai-assist", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify({
+          ...(isSuperAdmin && companyId ? { companyId } : {}),
+          objective: aiObjective.trim(),
+          channel: formChannel,
+          idempotencyKey,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error?.message ?? "Failed to generate campaign assistance.");
+      }
+
+      const assistance = data.data as CampaignAssistanceData;
+      setAiAssistance(assistance);
+      setFormName(assistance.draft.name);
+      setFormDescription(assistance.draft.description);
+      setFormTimezone(assistance.draft.timezone);
+      setFormAudienceName(assistance.draft.audience.name);
+      const filter = assistance.draft.audience.filterJson;
+      setFormLeadStatuses(Array.isArray(filter.leadStatuses) ? filter.leadStatuses as string[] : []);
+      setFormLeadSources(Array.isArray(filter.leadSources) ? filter.leadSources as string[] : []);
+      setFormLeadIds(Array.isArray(filter.leadIds) ? filter.leadIds as string[] : []);
+      setFormIntent(typeof filter.intent === "string" ? filter.intent : "");
+      setFormLocation(typeof filter.preferredLocation === "string" ? filter.preferredLocation : "");
+      setFormSubject(assistance.draft.message.subject ?? "");
+      setFormBodyPreview(assistance.draft.message.bodyPreview);
+      setFormLanguage(assistance.draft.message.language);
+      setFormTemplateRefId("");
+      setActionFeedback(
+        `AI-assisted draft suggestions applied using ${assistance.audience.mlSignal} signals. Review and edit before saving.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate campaign assistance.");
+    } finally {
+      setAiAssistanceLoading(false);
+    }
+  };
+
+  const handleCreateFollowUpWorkflowDraft = async () => {
+    if (!aiAssistance) return;
+    setFollowUpLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/v1/workflows", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(isSuperAdmin && companyId ? { companyId } : {}),
+          name: `${aiAssistance.followUp.workflowName}: ${formName.trim() || "Campaign"}`.slice(0, 160),
+          description: `Draft only. Creates a CRM follow-up task ${aiAssistance.followUp.delayHours} hours after campaign engagement; no communications are sent.`,
+          presetKey: aiAssistance.followUp.workflowPresetKey,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error?.message ?? "Failed to create the Stage 7 follow-up workflow draft.");
+      }
+      setActionFeedback(`Stage 7 workflow draft created: ${data.data.workflow.name}. It remains inactive until reviewed and activated.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create the Stage 7 workflow draft.");
+    } finally {
+      setFollowUpLoading(false);
+    }
   };
 
   const handlePreviewAudience = async () => {
@@ -480,7 +639,7 @@ export function CampaignsWorkspace({
           filterJson: buildFilterJson(),
           includeLeads: formIncludeLeads,
           includeCustomers: formIncludeCustomers,
-          requireOptIn: formRequireOptIn,
+          requireOptIn: true,
           limit: 50,
         }),
       });
@@ -506,6 +665,14 @@ export function CampaignsWorkspace({
         name: formName.trim(),
         description: formDescription.trim() || undefined,
         ...(editingId ? {} : { channel: formChannel }),
+        ...(!editingId && aiAssistance
+          ? {
+              aiAssistance: {
+                objective: aiAssistance.objective,
+                agentRunId: aiAssistance.aiDecision.agentRunId,
+              },
+            }
+          : {}),
         timezone: formTimezone.trim() || "Asia/Kolkata",
         ...(formScheduledAt
           ? { scheduledAt: new Date(formScheduledAt).toISOString() }
@@ -517,7 +684,7 @@ export function CampaignsWorkspace({
           filterJson: buildFilterJson(),
           includeLeads: formIncludeLeads,
           includeCustomers: formIncludeCustomers,
-          requireOptIn: formRequireOptIn,
+          requireOptIn: true,
         },
         message: {
           variantKey: "default",
@@ -554,6 +721,7 @@ export function CampaignsWorkspace({
 
   const openDetailModal = async (camp: CampaignRecord) => {
     setSelectedCampaign(camp);
+    setOptimization(null);
     setDetailTab("overview");
     setRecipients([]);
     try {
@@ -645,34 +813,39 @@ export function CampaignsWorkspace({
     }
   };
 
-  const handleSimulatedExecute = async (campaignId: string) => {
-    setMutating(true);
+  const handleGenerateOptimization = async (campaignId: string) => {
+    setOptimizationLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/campaigns/${campaignId}/execute-simulated`, {
+      const idempotencyKey = `campaign-optimize-${crypto.randomUUID()}`;
+      const res = await fetch(`/api/v1/campaigns/${campaignId}/optimization`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify({
           ...(isSuperAdmin && companyId ? { companyId } : {}),
-          batchSize: 50,
+          idempotencyKey,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data?.error?.message ?? "Failed to execute simulated batch.");
+        throw new Error(data?.error?.message ?? "Failed to generate campaign recommendations.");
       }
-      setSelectedCampaign(data.campaign);
-      setActionFeedback(
-        `SIMULATED batch complete: ${data.batchSummary.simulatedSent} sent, ${data.batchSummary.newlySuppressed} suppressed at execution.`
-      );
+      setOptimization(data.data as CampaignOptimizationData);
+      setActionFeedback("Campaign optimization recommendations generated and saved to execution history.");
+      const qs = isSuperAdmin && companyId ? `?companyId=${encodeURIComponent(companyId)}` : "";
+      const detailRes = await fetch(`/api/v1/campaigns/${campaignId}${qs}`);
+      if (detailRes.ok) {
+        const detail = await detailRes.json();
+        setSelectedCampaign(detail.campaign);
+      }
       await loadData();
-      if (detailTab === "recipients") {
-        await loadRecipients(campaignId);
-      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to execute simulated batch.");
+      setError(err instanceof Error ? err.message : "Failed to generate campaign recommendations.");
     } finally {
-      setMutating(false);
+      setOptimizationLoading(false);
     }
   };
 
@@ -810,6 +983,7 @@ export function CampaignsWorkspace({
                 setChannelFilter(e.target.value);
               }}
               aria-label="Filter by channel"
+              className="w-full shrink-0 whitespace-nowrap sm:w-40"
             >
               <option value="">All Channels</option>
               <option value="WHATSAPP">WhatsApp</option>
@@ -823,6 +997,7 @@ export function CampaignsWorkspace({
                 setStatusFilter(e.target.value);
               }}
               aria-label="Filter by status"
+              className="w-full shrink-0 whitespace-nowrap sm:w-44"
             >
               <option value="">All Statuses</option>
               <option value="DRAFT">Draft</option>
@@ -902,6 +1077,12 @@ export function CampaignsWorkspace({
                       <Eye className="mr-1 h-3.5 w-3.5" />
                       Manage
                     </Button>
+                    <Button asChild variant="secondary" size="sm">
+                      <Link href={`/console/campaigns/${camp.id}/report`}>
+                        <BarChart3 className="mr-1 h-3.5 w-3.5" />
+                        Report
+                      </Link>
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -979,6 +1160,84 @@ export function CampaignsWorkspace({
                 placeholder="Campaign goal and target segment summary"
               />
             </FormField>
+
+            {!editingId && (
+              <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/50 p-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-blue-900">
+                    AI-Assisted Draft (Stage 8/9 Signals)
+                  </p>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Generate editable recommendations from the objective and tenant-scoped CRM/ML signals. Nothing is approved or scheduled automatically.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    value={aiObjective}
+                    onChange={(e) => setAiObjective(e.target.value)}
+                    placeholder="e.g. Re-engage qualified buyers looking in Whitefield"
+                    aria-label="Campaign business objective"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => void handleGenerateCampaignAssistance()}
+                    disabled={aiAssistanceLoading || aiObjective.trim().length < 8}
+                  >
+                    {aiAssistanceLoading ? "Generating..." : "Generate AI Draft"}
+                  </Button>
+                </div>
+                {aiAssistance && (
+                  <div className="space-y-3 rounded-md border border-blue-100 bg-white p-3 text-xs">
+                    <div className="flex flex-wrap gap-2">
+                      <Badge variant="neutral">{aiAssistance.aiDecision.executionMode}</Badge>
+                      <Badge variant="neutral">{aiAssistance.audience.mlSignal}</Badge>
+                      <span className="text-slate-600">
+                        {aiAssistance.audience.eligibleCount} eligible / {aiAssistance.audience.suppressedCount} suppressed
+                        {" · "}historical local send time {String(aiAssistance.timing.recommendedLocalHour).padStart(2, "0")}:00 {aiAssistance.timing.timezone}
+                      </span>
+                    </div>
+                    <p className="text-slate-700">{aiAssistance.aiDecision.explanation}</p>
+                    {aiAssistance.aiDecision.promptInjectionDetected && (
+                      <p className="font-medium text-amber-800">
+                        The assistant flagged potentially unsafe instructions in the objective; review all suggestions carefully.
+                      </p>
+                    )}
+                    <p className="text-slate-500">{aiAssistance.timing.explanation}</p>
+                    {aiAssistance.personalizationExamples.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="font-semibold text-slate-700">Consent-aware personalization examples (editable)</p>
+                        {aiAssistance.personalizationExamples.map((example) => (
+                          <div key={`${example.fullName}-${example.maskedContact ?? "none"}`} className="rounded border border-slate-200 p-2">
+                            <p className="font-medium text-slate-800">
+                              {example.fullName} · {example.maskedContact ?? "contact hidden"}
+                            </p>
+                            {example.subjectPreview && <p className="mt-1 text-slate-600">Subject: {example.subjectPreview}</p>}
+                            <p className="mt-1 whitespace-pre-wrap text-slate-600">{example.bodyPreview}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {aiAssistance.followUp.sendsCommunications === false && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                        <p className="text-slate-600">
+                          Suggested follow-up: CRM task after {aiAssistance.followUp.delayHours} hours. Stage 7 draft only; no messages.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void handleCreateFollowUpWorkflowDraft()}
+                          disabled={followUpLoading}
+                        >
+                          {followUpLoading ? "Creating..." : "Create Stage 7 Workflow Draft"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid gap-3 sm:grid-cols-2">
               <FormField htmlFor="camp-timezone" label="Timezone">
@@ -1164,14 +1423,9 @@ export function CampaignsWorkspace({
                   />
                   Include Customers
                 </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={formRequireOptIn}
-                    onChange={(e) => setFormRequireOptIn(e.target.checked)}
-                  />
-                  Enforce Channel Opt-In & Suppression
-                </label>
+                <span className="text-xs text-slate-600">
+                  Channel opt-in and suppression checks are always enforced.
+                </span>
               </div>
 
               {previewData && (
@@ -1317,6 +1571,43 @@ export function CampaignsWorkspace({
                     </div>
                   )}
 
+                  <div className="space-y-2 rounded-md border border-slate-200 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800">AI Optimization Recommendations</p>
+                        <p className="text-xs text-slate-500">
+                          Uses tenant-scoped campaign metrics. SIMULATED counts are not real delivery or engagement.
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={optimizationLoading}
+                        onClick={() => void handleGenerateOptimization(selectedCampaign.id)}
+                      >
+                        {optimizationLoading ? "Analyzing..." : "Generate Recommendations"}
+                      </Button>
+                    </div>
+                    {optimization && (
+                      <div className="space-y-2 text-xs">
+                        <Badge variant="neutral">{optimization.aiDecision.executionMode}</Badge>
+                        <p className="text-slate-700">{optimization.aiDecision.explanation}</p>
+                        {optimization.recommendations.length ? (
+                          <ul className="list-disc space-y-1 pl-5 text-slate-700">
+                            {optimization.recommendations.map((recommendation) => (
+                              <li key={`${recommendation.priority}-${recommendation.title}`}>
+                                <span className="font-medium">{recommendation.priority}: {recommendation.title}.</span>{" "}
+                                {recommendation.explanation}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-slate-600">No additional optimization actions are indicated by the available metrics.</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Lifecycle & Stage 7 Actions */}
                   <div className="flex flex-wrap gap-2 pt-2">
                     {!["COMPLETED", "CANCELLED"].includes(selectedCampaign.status) && (
@@ -1345,50 +1636,15 @@ export function CampaignsWorkspace({
                     )}
 
                     {selectedCampaign.status === "PENDING_APPROVAL" && (
-                      <>
-                        <Button
-                          size="sm"
-                          disabled={mutating}
-                          onClick={() =>
-                            void handleStatusTransition(selectedCampaign.id, "APPROVED")
-                          }
-                        >
-                          <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
-                          Approve Campaign
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={mutating}
-                          onClick={() => void handleStatusTransition(selectedCampaign.id, "DRAFT")}
-                        >
-                          Return to Draft
-                        </Button>
-                      </>
-                    )}
-
-                    {selectedCampaign.status === "APPROVED" && (
-                      <Button
-                        size="sm"
-                        disabled={mutating}
-                        onClick={() =>
-                          void handleStatusTransition(selectedCampaign.id, "SCHEDULED")
-                        }
-                      >
-                        <Clock className="mr-1.5 h-3.5 w-3.5" />
-                        Schedule via Stage 7
-                      </Button>
+                      <p className="text-sm text-slate-600">
+                        Approval is pending in the Stage 7 workflow approval queue.
+                      </p>
                     )}
 
                     {["APPROVED", "SCHEDULED", "RUNNING"].includes(selectedCampaign.status) && (
-                      <Button
-                        size="sm"
-                        disabled={mutating}
-                        onClick={() => void handleSimulatedExecute(selectedCampaign.id)}
-                      >
-                        <Play className="mr-1.5 h-3.5 w-3.5" />
-                        Run Simulated Batch
-                      </Button>
+                      <p className="text-sm text-slate-600">
+                        Scheduling and simulated execution are controlled by the Stage 7 workflow.
+                      </p>
                     )}
 
                     {["SCHEDULED", "RUNNING"].includes(selectedCampaign.status) && (
@@ -1413,6 +1669,7 @@ export function CampaignsWorkspace({
                         Resume
                       </Button>
                     )}
+
 
                     {!["COMPLETED", "CANCELLED"].includes(selectedCampaign.status) && (
                       <Button

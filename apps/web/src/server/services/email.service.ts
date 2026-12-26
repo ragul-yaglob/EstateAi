@@ -161,10 +161,11 @@ function formatEmailConfig(
 }
 
 export async function getEmailConfig(ctx: AuthContext, targetCompanyId?: string) {
-  const scope = resolveCrmScope(ctx, targetCompanyId);
-  return runInTenantTransaction(scope.companyId, scope.isSuperAdmin, async (tx) => {
+  requirePermission(ctx, "integrations:manage");
+  const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
+  return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
     const integration = await tx.integration.findUnique({
-      where: { companyId_channel: { companyId: scope.companyId, channel: "EMAIL" } },
+      where: { companyId_channel: { companyId, channel: "EMAIL" } },
     });
     return formatEmailConfig(integration);
   });

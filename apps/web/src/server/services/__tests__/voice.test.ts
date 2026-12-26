@@ -109,6 +109,7 @@ import {
   addGlobalVoiceDnd,
   getStartOfTenantDayUtc,
   getVoiceCallRecording,
+  getVoiceProviderConfig,
   isWithinTenantSchedule,
   listVoiceCalls,
   requestVoiceHandover,
@@ -423,6 +424,12 @@ describe("Stage 6 Voice Schema & Compliance Safety Controls", () => {
       expect.objectContaining({
         data: expect.objectContaining({ activityType: "CALLBACK_REQUESTED" }),
       })
+    );
+  });
+
+  it("denies SALES_REP access to voice integration configuration reads", async () => {
+    await expect(getVoiceProviderConfig(companyARep)).rejects.toBeInstanceOf(
+      AuthorizationError
     );
   });
 });

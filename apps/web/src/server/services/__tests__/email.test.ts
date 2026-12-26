@@ -112,6 +112,7 @@ import {
   composeOrSaveEmail,
   createEmailCampaign,
   createSignedUnsubscribeToken,
+  getEmailConfig,
   previewUnsubscribeToken,
   processSignedUnsubscribeToken,
   renderEmailTemplateString,
@@ -288,6 +289,8 @@ describe("Email Consent, Draft Approval Gate, Retry Limits & RBAC", () => {
   });
 
   it("restricts SALES_REP from provider config and campaign creation", async () => {
+    await expect(getEmailConfig(salesRepCtx)).rejects.toBeInstanceOf(AuthorizationError);
+    expect(mockIntegFindUnique).not.toHaveBeenCalled();
     await expect(
       saveEmailConfig(salesRepCtx, {
         mode: "SIMULATED",

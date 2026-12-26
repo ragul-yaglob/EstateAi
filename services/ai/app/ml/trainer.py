@@ -18,7 +18,6 @@ from app.ml.schemas import (
     MlEvaluateRequest,
     MlFeatureSample,
     MlModelFamily,
-    MlSplitCounts,
     MlTrainRequest,
     MlTrainResponse,
     MlValidationSummary,
@@ -336,6 +335,7 @@ def train_candidate_model(
         deterministic_probs=det_hold,
         active_model_brier=req.active_model_brier,
         n_bootstrap=req.n_bootstrap,
+        require_full_splits=False,
     )
 
     native_model_text = gbm.booster_.model_to_string().encode("utf-8")
@@ -406,18 +406,16 @@ def evaluate_registered_artifact(
         tier = "TIER_2"
 
     holdout_counts = summarize_binary_counts(y_hold.tolist())
-    # Re-evaluation keeps existing train/cal baseline assumptions when verifying unseen slices
-    placeholder_train = MlSplitCounts(total=70, positive=SPLIT_MIN_TRAIN_CLASS, negative=SPLIT_MIN_TRAIN_CLASS)
-    placeholder_cal = MlSplitCounts(total=16, positive=SPLIT_MIN_CAL_CLASS, negative=SPLIT_MIN_CAL_CLASS)
     return evaluate_holdout_predictions(
         y_true=y_hold,
         y_prob=y_prob,
         total_counts=holdout_counts,
-        train_counts=placeholder_train,
-        cal_counts=placeholder_cal,
+        train_counts=None,
+        cal_counts=None,
         holdout_counts=holdout_counts,
         tier=tier,
         deterministic_probs=det_hold,
         active_model_brier=req.active_model_brier,
         n_bootstrap=req.n_bootstrap,
+        require_full_splits=False,
     )

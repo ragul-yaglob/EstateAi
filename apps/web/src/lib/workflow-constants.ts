@@ -47,6 +47,7 @@ export const WORKFLOW_TRIGGER_TYPES = [
   "property.interest_added",
   "follow_up.due",
   "follow_up.overdue",
+  "campaign.approval_requested",
   "manual.trigger",
 ] as const;
 export type WorkflowTriggerType = (typeof WORKFLOW_TRIGGER_TYPES)[number];
@@ -69,6 +70,9 @@ export const WORKFLOW_NODE_TYPES = [
   "VOICE_START_OUTBOUND_CALL",
   "AI_RUN_AGENT",
   "AI_SCORE_LEAD",
+  "CAMPAIGN_APPROVAL",
+  "CAMPAIGN_SCHEDULE",
+  "CAMPAIGN_EXECUTE_SIMULATED",
 ] as const;
 export type WorkflowNodeType = (typeof WORKFLOW_NODE_TYPES)[number];
 
@@ -124,6 +128,7 @@ export const APPROVAL_GATED_ACTION_TYPES = new Set<WorkflowNodeType>([
   "EMAIL_SEND_TEMPLATE",
   "VOICE_START_OUTBOUND_CALL",
   "AI_RUN_AGENT",
+  "CAMPAIGN_APPROVAL",
 ]);
 
 export interface WorkflowPresetBlueprint {
@@ -288,6 +293,84 @@ export const WORKFLOW_PRESET_BLUEPRINTS: WorkflowPresetBlueprint[] = [
       { id: "sv1", source: "trig_visit", target: "cond_budget", sourceHandle: "default" },
       { id: "sv2", source: "cond_budget", target: "notify_rep", sourceHandle: "true", label: "Yes" },
       { id: "sv3", source: "cond_budget", target: "note_missing", sourceHandle: "false", label: "No" },
+    ],
+  },
+  {
+    key: "campaign-lead-follow-up",
+    name: "Campaign Lead Follow-up Task",
+    description:
+      "Create a CRM follow-up task for qualified leads through Stage 7. This workflow does not send communications.",
+    triggerType: "lead.status_changed",
+    nodes: [
+      {
+        id: "trig_qualified_campaign_lead",
+        type: "TRIGGER",
+        label: "Lead Becomes Qualified",
+        position: { x: 80, y: 180 },
+        config: { eventType: "lead.status_changed", toStatus: "QUALIFIED" },
+      },
+      {
+        id: "create_campaign_follow_up",
+        type: "CRM_CREATE_FOLLOW_UP",
+        label: "Create Campaign Follow-up Task",
+        position: { x: 400, y: 180 },
+        config: {
+          title: "Review AI-assisted campaign engagement",
+          followUpType: "CALL",
+          priority: "MEDIUM",
+          dueHoursFromNow: 24,
+        },
+      },
+    ],
+    edges: [
+      {
+        id: "campaign-follow-up-1",
+        source: "trig_qualified_campaign_lead",
+        target: "create_campaign_follow_up",
+        sourceHandle: "default",
+      },
+    ],
+  },
+  {
+    key: "campaign-approval-and-scheduling",
+    name: "Campaign Approval, Scheduling & Simulated Execution",
+    description:
+      "Route campaign approval through Stage 7, wait until the campaign schedule, then execute only simulated deliveries.",
+    triggerType: "campaign.approval_requested",
+    nodes: [
+      {
+        id: "trig_campaign",
+        type: "TRIGGER",
+        label: "Campaign Approval Requested",
+        position: { x: 80, y: 180 },
+        config: { eventType: "campaign.approval_requested" },
+      },
+      {
+        id: "approve_campaign",
+        type: "CAMPAIGN_APPROVAL",
+        label: "Approve Campaign",
+        position: { x: 360, y: 180 },
+        config: { approvalExpiryHours: 72 },
+      },
+      {
+        id: "schedule_campaign",
+        type: "CAMPAIGN_SCHEDULE",
+        label: "Schedule Campaign",
+        position: { x: 660, y: 180 },
+        config: {},
+      },
+      {
+        id: "execute_campaign",
+        type: "CAMPAIGN_EXECUTE_SIMULATED",
+        label: "Execute Simulated Campaign",
+        position: { x: 960, y: 180 },
+        config: { batchSize: 50 },
+      },
+    ],
+    edges: [
+      { id: "campaign-1", source: "trig_campaign", target: "approve_campaign", sourceHandle: "default" },
+      { id: "campaign-2", source: "approve_campaign", target: "schedule_campaign", sourceHandle: "default" },
+      { id: "campaign-3", source: "schedule_campaign", target: "execute_campaign", sourceHandle: "default" },
     ],
   },
 ];

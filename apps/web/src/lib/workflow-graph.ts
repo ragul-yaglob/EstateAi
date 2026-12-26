@@ -197,6 +197,39 @@ export function validateWorkflowGraph(
         errors.push(`Wait node '${node.label}' must specify timeoutMinutes between 1 and 43200.`);
       }
     }
+    if (node.type === "CRM_UPDATE_STATUS") {
+      const allowedStatuses = new Set([
+        "NEW",
+        "CONTACTED",
+        "INTERESTED",
+        "QUALIFIED",
+        "SITE_VISIT",
+        "NEGOTIATION",
+        "FOLLOW_UP",
+        "LOST",
+      ]);
+      const status = cfg.status ?? "INTERESTED";
+      if (typeof status !== "string" || !allowedStatuses.has(status)) {
+        errors.push(
+          `CRM status node '${node.label}' must use a supported lead status; CONVERTED requires the customer conversion flow.`
+        );
+      }
+    }
+    if (node.type === "CRM_CREATE_FOLLOW_UP") {
+      const dueHours = Number(cfg.dueHoursFromNow ?? 24);
+      if (!Number.isInteger(dueHours) || dueHours < 1 || dueHours > 720) {
+        errors.push(`Follow-up node '${node.label}' due hours must be between 1 and 720.`);
+      }
+      if (cfg.followUpType !== undefined && !["CALL", "WHATSAPP", "EMAIL", "SITE_VISIT", "MEETING", "OTHER"].includes(String(cfg.followUpType))) {
+        errors.push(`Follow-up node '${node.label}' has an unsupported follow-up type.`);
+      }
+      if (cfg.priority !== undefined && !["LOW", "MEDIUM", "HIGH", "URGENT"].includes(String(cfg.priority))) {
+        errors.push(`Follow-up node '${node.label}' has an unsupported priority.`);
+      }
+      if (cfg.title !== undefined && (typeof cfg.title !== "string" || cfg.title.trim().length < 2 || cfg.title.length > 200)) {
+        errors.push(`Follow-up node '${node.label}' title must be 2 to 200 characters.`);
+      }
+    }
     if (cfg.approvalExpiryHours !== undefined) {
       const exp = Number(cfg.approvalExpiryHours);
       if (!Number.isFinite(exp) || exp < 1 || exp > 336) {

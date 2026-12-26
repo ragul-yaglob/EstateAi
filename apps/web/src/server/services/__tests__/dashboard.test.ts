@@ -88,6 +88,7 @@ describe("Dashboard Date Range Validation", () => {
 describe("Dashboard Tenant Isolation, RBAC, and Honesty", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockQueryRaw.mockReset();
     // Sequence matching Promise.all $queryRaw calls in dashboard.service.ts
     mockQueryRaw
       .mockResolvedValueOnce([{ total_leads: 0, new_leads: 0, qualified_leads: 0, site_visit_leads: 0, converted_leads: 0, lost_leads: 0 }]) // leadAgg
@@ -104,7 +105,8 @@ describe("Dashboard Tenant Isolation, RBAC, and Honesty", () => {
       .mockResolvedValueOnce([]) // propertyInterestTrend
       .mockResolvedValueOnce([]) // recentActivityRows
       .mockResolvedValueOnce([{ total: 0 }]) // recentActivityCount
-      .mockResolvedValueOnce([{ channel: "WHATSAPP", active_conversations: 0, ai_handled_conversations: 0, human_handovers: 0 }]); // convAgg
+      .mockResolvedValueOnce([{ channel: "WHATSAPP", active_conversations: 0, ai_handled_conversations: 0, human_handovers: 0 }]) // convAgg
+      .mockResolvedValueOnce([{ scheduled_count: 1, confirmed_count: 0, completed_count: 0, cancelled_no_show_count: 0, upcoming_site_visits: 1 }]); // appointmentAgg
     mockCustomerCount.mockResolvedValueOnce(0);
     mockIntegrationFindMany.mockResolvedValueOnce([]);
     mockPropertyFindMany.mockResolvedValueOnce([]);
@@ -133,5 +135,35 @@ describe("Dashboard Tenant Isolation, RBAC, and Honesty", () => {
     expect(result.automations.email.opens).toBeNull();
     expect(result.automations.email.clicks).toBeNull();
     expect(result.automations.whatsapp.integrationStatus).toBe("NOT_CONFIGURED");
+    expect(result.operationsSummary.appointments.scheduled).toBe(1);
+    expect(result.operationsSummary.automation).toBeNull();
+  });
+
+  it("limits Sales Rep dashboard metrics and recent activity to assigned leads", async () => {
+    await getDashboardMetrics(companyARep, {
+      preset: "7d",
+      activityPage: 1,
+      activityPageSize: 10,
+    });
+
+    const communicationMetricsQuery = JSON.stringify(mockQueryRaw.mock.calls[6]);
+    const activityFeedQuery = JSON.stringify(mockQueryRaw.mock.calls[12]);
+    const activityCountQuery = JSON.stringify(mockQueryRaw.mock.calls[13]);
+    expect(communicationMetricsQuery).toContain("LEFT JOIN leads l");
+    expect(communicationMetricsQuery).toContain(companyARep.userId);
+    expect(activityFeedQuery).toContain("ae.aggregate_type = 'lead'");
+    expect(activityFeedQuery).toContain(companyARep.userId);
+    expect(activityCountQuery).toContain("LEFT JOIN leads l");
+    expect(activityCountQuery).toContain("ae.aggregate_type = 'lead'");
+    expect(activityCountQuery).toContain(companyARep.userId);
+    expect((activityFeedQuery.match(/assigned_to_user_id/g) ?? []).length).toBeGreaterThan(1);
+    expect((activityCountQuery.match(/assigned_to_user_id/g) ?? []).length).toBeGreaterThan(1);
+    expect(mockCustomerCount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          leads: { some: { assignedToUserId: companyARep.userId } },
+        }),
+      })
+    );
   });
 });

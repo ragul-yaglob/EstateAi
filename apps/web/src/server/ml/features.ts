@@ -6,6 +6,108 @@ export const DEFAULT_ML_FORECAST_RETENTION_DAYS = 90;
 export const MIN_ML_RETENTION_DAYS = 30;
 export const MAX_ML_RETENTION_DAYS = 365;
 
+/** A prediction's feature vector is stale as soon as its source lead or event signals change. */
+export function isFeatureSnapshotFreshForLead(
+  featureCutoffAt: Date | null | undefined,
+  latestSignalAt: Date
+): boolean {
+  return featureCutoffAt instanceof Date && featureCutoffAt.getTime() >= latestSignalAt.getTime();
+}
+
+export function maxSignalDate(...dates: Array<Date | null | undefined>): Date | null {
+  let latest: Date | null = null;
+  for (const d of dates) {
+    if (d instanceof Date && (!latest || d.getTime() > latest.getTime())) {
+      latest = d;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Computes the latest timestamp across a lead's record and its event-derived signal tables
+ * (`communication_logs`, `voice_call_logs`, `follow_ups`, `lead_property_interests`,
+ * and `lead_activities`) so batch prediction freshness invalidates when new events arrive.
+ */
+export async function computeLatestSignalAtByLead(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  leads: Array<{ id: string; updatedAt: Date }>,
+  now: Date = new Date()
+): Promise<Map<string, Date>> {
+  const latestByLead = new Map<string, Date>(
+    leads.map((lead) => [lead.id, lead.updatedAt])
+  );
+  if (leads.length === 0) return latestByLead;
+
+  const leadIds = leads.map((lead) => lead.id);
+  const bump = (leadId: string | null | undefined, ...candidates: Array<Date | null | undefined>) => {
+    if (!leadId) return;
+    const current = latestByLead.get(leadId);
+    const next = maxSignalDate(current, ...candidates);
+    if (next) latestByLead.set(leadId, next);
+  };
+
+  const [comms, voiceCalls, followUps, overdueFollowUps, interests, activities] = await Promise.all([
+    tx.communicationLog.groupBy({
+      by: ["leadId"],
+      where: { companyId, leadId: { in: leadIds } },
+      _max: { createdAt: true, openedAt: true, clickedAt: true },
+    }),
+    tx.voiceCallLog.groupBy({
+      by: ["leadId"],
+      where: { companyId, leadId: { in: leadIds } },
+      _max: { createdAt: true },
+    }),
+    tx.followUp.groupBy({
+      by: ["leadId"],
+      where: { companyId, leadId: { in: leadIds } },
+      _max: { createdAt: true, updatedAt: true, completedAt: true },
+    }),
+    tx.followUp.groupBy({
+      by: ["leadId"],
+      where: {
+        companyId,
+        leadId: { in: leadIds },
+        status: "PENDING",
+        dueAt: { lte: now },
+      },
+      _max: { dueAt: true },
+    }),
+    tx.leadPropertyInterest.groupBy({
+      by: ["leadId"],
+      where: { companyId, leadId: { in: leadIds } },
+      _max: { createdAt: true },
+    }),
+    tx.leadActivity.groupBy({
+      by: ["leadId"],
+      where: { companyId, leadId: { in: leadIds } },
+      _max: { createdAt: true },
+    }),
+  ]);
+
+  for (const row of comms) {
+    bump(row.leadId, row._max.createdAt, row._max.openedAt, row._max.clickedAt);
+  }
+  for (const row of voiceCalls) {
+    bump(row.leadId, row._max.createdAt);
+  }
+  for (const row of followUps) {
+    bump(row.leadId, row._max.createdAt, row._max.updatedAt, row._max.completedAt);
+  }
+  for (const row of overdueFollowUps) {
+    bump(row.leadId, row._max?.dueAt);
+  }
+  for (const row of interests) {
+    bump(row.leadId, row._max.createdAt);
+  }
+  for (const row of activities) {
+    bump(row.leadId, row._max.createdAt);
+  }
+
+  return latestByLead;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface RawTemporalLeadSignals {

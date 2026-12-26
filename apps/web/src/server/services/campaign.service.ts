@@ -9,6 +9,7 @@ import {
 import { runInTenantTransaction } from "@/server/db/prisma";
 import { ServiceError } from "@/server/http/api-response";
 import { AuthContext, requirePermission } from "@/server/security/rbac";
+import { redactPii } from "@/server/ai-agents/pii";
 import { writeAuditLog } from "@/server/services/audit.service";
 import { emitAutomationEvent } from "@/server/workflows/events";
 import {
@@ -70,6 +71,7 @@ type ComplianceContact = {
   phone?: string | null;
   email?: string | null;
   whatsappOptIn?: boolean;
+  whatsappOptedOutAt?: Date | null;
   emailOptIn?: boolean;
   emailUnsubscribedAt?: Date | null;
   voiceOptIn?: boolean;
@@ -77,7 +79,6 @@ type ComplianceContact = {
 
 type ComplianceContext = {
   channel: CommunicationChannel;
-  requireOptIn: boolean;
   suppressedEmails: Set<string>;
   voiceOptOutPhones: Set<string>;
   globalDndPhones: Set<string>;
@@ -92,7 +93,7 @@ export function evaluateRecipientCompliance(
     if (!contact.phone?.trim()) {
       return { eligible: false, suppressionReason: "MISSING_PHONE" };
     }
-    if (compliance.requireOptIn && contact.whatsappOptIn === false) {
+    if (contact.whatsappOptedOutAt != null || contact.whatsappOptIn !== true) {
       return { eligible: false, suppressionReason: "WHATSAPP_OPT_OUT" };
     }
     return { eligible: true, suppressionReason: null };
@@ -106,10 +107,7 @@ export function evaluateRecipientCompliance(
     if (compliance.suppressedEmails.has(normalizedEmail)) {
       return { eligible: false, suppressionReason: "EMAIL_SUPPRESSION" };
     }
-    if (
-      contact.emailUnsubscribedAt != null ||
-      (compliance.requireOptIn && contact.emailOptIn === false)
-    ) {
+    if (contact.emailUnsubscribedAt != null || contact.emailOptIn !== true) {
       return { eligible: false, suppressionReason: "EMAIL_UNSUBSCRIBED" };
     }
     return { eligible: true, suppressionReason: null };
@@ -138,8 +136,7 @@ export function evaluateRecipientCompliance(
 async function loadComplianceContext(
   tx: Prisma.TransactionClient,
   companyId: string,
-  channel: CommunicationChannel,
-  requireOptIn: boolean
+  channel: CommunicationChannel
 ): Promise<ComplianceContext> {
   const [suppressions, voiceOptOuts, globalDnds, voiceControl] = await Promise.all([
     channel === "EMAIL"
@@ -169,7 +166,6 @@ async function loadComplianceContext(
 
   return {
     channel,
-    requireOptIn,
     suppressedEmails: new Set(suppressions.map((s) => s.email.trim().toLowerCase())),
     voiceOptOutPhones: new Set(voiceOptOuts.map((o) => o.phone.trim())),
     globalDndPhones: new Set(globalDnds.map((g) => g.phone.trim())),
@@ -182,6 +178,7 @@ async function loadComplianceContext(
 type AudienceFilterParsed = {
   leadStatuses?: LeadStatus[];
   leadSources?: LeadSource[];
+  leadIds?: string[];
   intent?: LeadIntent;
   preferredLocation?: string;
 };
@@ -198,6 +195,15 @@ function parseAudienceFilter(raw: Record<string, unknown> | undefined): Audience
   const leadSources = Array.isArray(raw.leadSources)
     ? raw.leadSources.filter((v): v is LeadSource => typeof v === "string" && validSources.has(v))
     : undefined;
+  const leadIds = Array.isArray(raw.leadIds)
+    ? raw.leadIds.filter(
+        (value): value is string =>
+          typeof value === "string" &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+            value
+          )
+      )
+    : undefined;
   const intent =
     typeof raw.intent === "string" && validIntents.has(raw.intent)
       ? (raw.intent as LeadIntent)
@@ -210,6 +216,7 @@ function parseAudienceFilter(raw: Record<string, unknown> | undefined): Audience
   return {
     ...(leadStatuses && leadStatuses.length > 0 ? { leadStatuses } : {}),
     ...(leadSources && leadSources.length > 0 ? { leadSources } : {}),
+    ...(leadIds && leadIds.length > 0 ? { leadIds } : {}),
     ...(intent ? { intent } : {}),
     ...(preferredLocation ? { preferredLocation } : {}),
   };
@@ -429,6 +436,35 @@ export async function createCampaign(
   const companyId = resolveScopedCompanyId(ctx, input.companyId);
 
   return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    const aiRun = input.aiAssistance
+      ? await tx.aiAgentRun.findFirst({
+          where: {
+            id: input.aiAssistance.agentRunId,
+            companyId,
+            actorUserId: ctx.userId,
+            agentType: "MANAGER_ASSISTANT",
+            status: "COMPLETED",
+          },
+          select: { id: true, outputJson: true, executionMode: true },
+        })
+      : null;
+    if (input.aiAssistance && !aiRun) {
+      throw new ServiceError(
+        "CAMPAIGN_AI_RUN_NOT_FOUND",
+        "The campaign assistant run is unavailable for this tenant or user. Generate the draft again.",
+        409
+      );
+    }
+
+    const assistantOutput =
+      aiRun?.outputJson && typeof aiRun.outputJson === "object" && !Array.isArray(aiRun.outputJson)
+        ? (aiRun.outputJson as Record<string, unknown>)
+        : null;
+    const assistantExplanation =
+      assistantOutput && typeof assistantOutput.answer === "string"
+        ? redactPii(assistantOutput.answer, 1000)
+        : null;
+
     if (input.idempotencyKey) {
       const existing = await tx.campaign.findFirst({
         where: { companyId, idempotencyKey: input.idempotencyKey },
@@ -458,7 +494,22 @@ export async function createCampaign(
         templateRefId: input.templateRefId ?? null,
         createdByUserId: ctx.userId,
         updatedByUserId: ctx.userId,
-        metadataJson: { executionMode: "SIMULATED" },
+        metadataJson: {
+          executionMode: "SIMULATED",
+          ...(input.aiAssistance && aiRun
+            ? {
+                aiAssistance: {
+                  agentRunId: aiRun.id,
+                  objective: redactPii(input.aiAssistance.objective, 240),
+                  executionMode: aiRun.executionMode,
+                  explanation: assistantExplanation,
+                  generatedAt: new Date().toISOString(),
+                  stage7FollowUpPresetKey: "campaign-lead-follow-up",
+                  requiresApproval: true,
+                },
+              }
+            : {}),
+        },
       },
     });
 
@@ -502,6 +553,24 @@ export async function createCampaign(
         notes: "Campaign draft created in SIMULATED mode.",
       },
     });
+    if (input.aiAssistance && aiRun) {
+      await tx.campaignExecutionHistory.create({
+        data: {
+          companyId,
+          campaignId: campaign.id,
+          actorUserId: ctx.userId,
+          fromStatus: "DRAFT",
+          toStatus: "DRAFT",
+          eventType: "AI_ASSISTED_DRAFT_CREATED",
+          notes: assistantExplanation ?? "Draft created from a tenant-scoped campaign assistant run.",
+          metadataJson: {
+            agentRunId: aiRun.id,
+            executionMode: aiRun.executionMode,
+            requiresApproval: true,
+          },
+        },
+      });
+    }
 
     await writeAuditLog(
       {
@@ -685,8 +754,7 @@ async function queryAudienceCandidates(
   const compliance = await loadComplianceContext(
     tx,
     companyId,
-    params.channel,
-    params.requireOptIn
+    params.channel
   );
 
   const leads = params.includeLeads
@@ -696,6 +764,7 @@ async function queryAudienceCandidates(
           archivedAt: null,
           ...(parsed.leadStatuses ? { status: { in: parsed.leadStatuses } } : {}),
           ...(parsed.leadSources ? { source: { in: parsed.leadSources } } : {}),
+          ...(parsed.leadIds ? { id: { in: parsed.leadIds } } : {}),
           ...(parsed.intent ? { intent: parsed.intent } : {}),
           ...(parsed.preferredLocation
             ? { preferredLocation: { contains: parsed.preferredLocation, mode: "insensitive" } }
@@ -713,6 +782,7 @@ async function queryAudienceCandidates(
           intent: true,
           preferredLocation: true,
           whatsappOptIn: true,
+          whatsappOptedOutAt: true,
           emailOptIn: true,
           emailUnsubscribedAt: true,
           voiceOptIn: true,
@@ -745,6 +815,7 @@ async function queryAudienceCandidates(
               orderBy: { updatedAt: "desc" },
               select: {
                 whatsappOptIn: true,
+                whatsappOptedOutAt: true,
                 emailOptIn: true,
                 emailUnsubscribedAt: true,
                 voiceOptIn: true,
@@ -789,6 +860,7 @@ async function queryAudienceCandidates(
         email: customer.email,
         phone: customer.phone,
         whatsappOptIn: linkedLead?.whatsappOptIn,
+        whatsappOptedOutAt: linkedLead?.whatsappOptedOutAt,
         emailOptIn: linkedLead?.emailOptIn,
         emailUnsubscribedAt: linkedLead?.emailUnsubscribedAt,
         voiceOptIn: linkedLead?.voiceOptIn,
@@ -1058,6 +1130,13 @@ export async function transitionCampaignStatus(
   const companyId = resolveScopedCompanyId(ctx, options?.companyId);
 
   return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id::text AS id
+      FROM campaigns
+      WHERE id = ${campaignId}::uuid
+        AND company_id = ${companyId}::uuid
+      FOR UPDATE
+    `;
     const existing = await tx.campaign.findFirst({
       where: { id: campaignId, companyId },
       include: {
@@ -1077,30 +1156,20 @@ export async function transitionCampaignStatus(
       );
     }
 
-    const now = new Date();
-    const hasApprovedApproval = existing.approvals.some((a) => a.status === "APPROVED");
-
-    if ((nextStatus === "SCHEDULED" || nextStatus === "RUNNING") && !hasApprovedApproval) {
+    if (
+      ["APPROVED", "SCHEDULED"].includes(nextStatus) ||
+      (nextStatus === "RUNNING" && existing.status !== "PAUSED")
+    ) {
       throw new ServiceError(
-        "CAMPAIGN_APPROVAL_REQUIRED",
-        "Campaign requires an approved CampaignApproval record before scheduling or running.",
+        "STAGE7_WORKFLOW_REQUIRED",
+        "Campaign approval, scheduling, and execution must be advanced by a Stage 7 workflow.",
         409
       );
     }
 
+    const now = new Date();
+
     if (nextStatus === "PENDING_APPROVAL") {
-      const hasPending = existing.approvals.some((a) => a.status === "PENDING");
-      if (!hasPending) {
-        await tx.campaignApproval.create({
-          data: {
-            companyId,
-            campaignId,
-            status: "PENDING",
-            requestedByUserId: ctx.userId,
-            expiresAt: new Date(now.getTime() + 72 * 3600 * 1000),
-          },
-        });
-      }
       await emitAutomationEvent(tx, {
         companyId,
         eventType: "campaign.approval_requested",
@@ -1113,85 +1182,18 @@ export async function transitionCampaignStatus(
         },
         idempotencyKey: `campaign:${campaignId}:approval_req:${existing.approvals.length + 1}`,
       });
-    } else if (nextStatus === "APPROVED") {
-      const pending = existing.approvals.find((a) => a.status === "PENDING");
-      if (pending) {
-        await tx.campaignApproval.update({
-          where: { id: pending.id },
-          data: {
-            status: "APPROVED",
-            decidedByUserId: ctx.userId,
-            decidedAt: now,
-            decisionNotes: options?.notes ?? "Approved for Stage 7 simulated campaign execution.",
-          },
-        });
-      } else {
-        await tx.campaignApproval.create({
-          data: {
-            companyId,
-            campaignId,
-            status: "APPROVED",
-            requestedByUserId: ctx.userId,
-            decidedByUserId: ctx.userId,
-            decidedAt: now,
-            decisionNotes: options?.notes ?? "Approved for Stage 7 simulated campaign execution.",
-          },
-        });
-      }
-      await emitAutomationEvent(tx, {
-        companyId,
-        eventType: "campaign.approved",
-        aggregateType: "campaign",
-        aggregateId: campaignId,
-        payload: {
-          campaignId,
-          channel: existing.channel,
-          approvedByUserId: ctx.userId,
-        },
-        idempotencyKey: `campaign:${campaignId}:approved:${now.toISOString()}`,
-      });
     } else if (existing.status === "PENDING_APPROVAL" && nextStatus === "DRAFT") {
-      const pending = existing.approvals.find((a) => a.status === "PENDING");
-      if (pending) {
-        await tx.campaignApproval.update({
-          where: { id: pending.id },
-          data: {
-            status: "REJECTED",
-            decidedByUserId: ctx.userId,
-            decidedAt: now,
-            decisionNotes: options?.notes ?? "Returned to draft.",
-          },
-        });
-      }
-    }
-
-    const scheduledAtValue =
-      nextStatus === "SCHEDULED"
-        ? existing.scheduledAt ?? new Date(now.getTime() + 15 * 60 * 1000)
-        : existing.scheduledAt;
-
-    if (nextStatus === "SCHEDULED") {
-      await emitAutomationEvent(tx, {
-        companyId,
-        eventType: "campaign.scheduled",
-        aggregateType: "campaign",
-        aggregateId: campaignId,
-        payload: {
-          campaignId,
-          channel: existing.channel,
-          scheduledAt: scheduledAtValue?.toISOString() ?? now.toISOString(),
-          timezone: existing.timezone,
-          executionMode: "SIMULATED",
-        },
-        idempotencyKey: `campaign:${campaignId}:scheduled:${scheduledAtValue?.toISOString() ?? now.toISOString()}`,
-      });
+      throw new ServiceError(
+        "STAGE7_WORKFLOW_REQUIRED",
+        "A pending campaign approval must be decided through Stage 7.",
+        409
+      );
     }
 
     const updated = await tx.campaign.update({
       where: { id: campaignId },
       data: {
         status: nextStatus,
-        scheduledAt: scheduledAtValue,
         updatedByUserId: ctx.userId,
         ...(nextStatus === "RUNNING" && !existing.startedAt ? { startedAt: now } : {}),
         ...(nextStatus === "PAUSED" ? { pausedAt: now } : {}),
@@ -1219,6 +1221,47 @@ export async function transitionCampaignStatus(
       },
     });
 
+    if (nextStatus === "CANCELLED") {
+      await tx.workflowRun.updateMany({
+        where: {
+          companyId,
+          status: { in: ["PENDING", "RUNNING", "WAITING", "WAITING_APPROVAL"] },
+          triggerEvent: { aggregateType: "campaign", aggregateId: campaignId },
+        },
+        data: {
+          status: "CANCELLED",
+          errorMessage: "Campaign was cancelled by an authorized campaign manager.",
+          nextRunAt: null,
+          lockToken: null,
+          lockedBy: null,
+          leaseExpiresAt: null,
+          completedAt: now,
+        },
+      });
+      await tx.workflowApproval.updateMany({
+        where: {
+          companyId,
+          status: "PENDING",
+          run: { triggerEvent: { aggregateType: "campaign", aggregateId: campaignId } },
+        },
+        data: {
+          status: "REJECTED",
+          decidedByUserId: ctx.userId,
+          decidedAt: now,
+          decisionNotes: options?.notes ?? "Campaign cancelled.",
+        },
+      });
+      await tx.campaignApproval.updateMany({
+        where: { companyId, campaignId, status: "PENDING" },
+        data: {
+          status: "REJECTED",
+          decidedByUserId: ctx.userId,
+          decidedAt: now,
+          decisionNotes: options?.notes ?? "Campaign cancelled.",
+        },
+      });
+    }
+
     await writeAuditLog(
       {
         companyId,
@@ -1239,16 +1282,23 @@ export async function transitionCampaignStatus(
   });
 }
 
-export async function executeSimulatedCampaignBatch(
-  ctx: AuthContext,
+async function runSimulatedCampaignBatch(
+  companyId: string,
   campaignId: string,
   input: ExecuteSimulatedCampaignInput,
-  ipAddress?: string | null
+  actorUserId: string | null,
+  ipAddress?: string | null,
+  workflowRunId?: string
 ) {
-  requirePermission(ctx, "campaigns:manage");
-  const companyId = resolveScopedCompanyId(ctx, input.companyId);
+  return runInTenantTransaction(companyId, false, async (tx) => {
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id::text AS id
+      FROM campaigns
+      WHERE id = ${campaignId}::uuid
+        AND company_id = ${companyId}::uuid
+      FOR UPDATE
+    `;
 
-  return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
     const campaign = await tx.campaign.findFirst({
       where: { id: campaignId, companyId },
       include: {
@@ -1261,6 +1311,30 @@ export async function executeSimulatedCampaignBatch(
       throw new ServiceError("CAMPAIGN_NOT_FOUND", "Campaign not found.", 404);
     }
 
+    if (campaign.status === "COMPLETED" && workflowRunId) {
+      const completedByRun = await tx.campaignExecutionHistory.findFirst({
+        where: {
+          companyId,
+          campaignId,
+          workflowRunId,
+          eventType: "SIMULATED_BATCH_EXECUTED",
+        },
+        select: { id: true },
+      });
+      if (completedByRun) {
+        return {
+          campaign,
+          batchSummary: {
+            processed: 0,
+            simulatedSent: 0,
+            newlySuppressed: 0,
+            remainingEligible: 0,
+            mode: "SIMULATED" as const,
+          },
+        };
+      }
+    }
+
     if (!["APPROVED", "SCHEDULED", "RUNNING"].includes(campaign.status)) {
       throw new ServiceError(
         "CAMPAIGN_NOT_EXECUTABLE",
@@ -1269,52 +1343,75 @@ export async function executeSimulatedCampaignBatch(
       );
     }
 
-    const hasApproved = campaign.approvals.some((a) => a.status === "APPROVED");
-    if (!hasApproved) {
+    const approvedWorkflow = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT ca.id::text AS id
+      FROM campaign_approvals ca
+      INNER JOIN workflow_approvals wa
+        ON wa.id = ca.workflow_approval_id
+       AND wa.company_id = ca.company_id
+      WHERE ca.company_id = ${companyId}::uuid
+        AND ca.campaign_id = ${campaignId}::uuid
+        AND ca.status = 'APPROVED'::"WorkflowApprovalStatus"
+        AND wa.status = 'APPROVED'::"WorkflowApprovalStatus"
+      LIMIT 1
+    `;
+    if (approvedWorkflow.length === 0) {
       throw new ServiceError(
         "CAMPAIGN_APPROVAL_REQUIRED",
-        "Campaign must have an APPROVED CampaignApproval before simulated execution.",
+        "Campaign must have an approved Stage 7 WorkflowApproval before simulated execution.",
         409
       );
     }
 
-    const requireOptIn = campaign.audiences[0]?.requireOptIn ?? true;
-    const compliance = await loadComplianceContext(tx, companyId, campaign.channel, requireOptIn);
+    const compliance = await loadComplianceContext(tx, companyId, campaign.channel);
 
-    const eligibleBatch = await tx.campaignRecipient.findMany({
-      where: { companyId, campaignId, status: "ELIGIBLE" },
-      orderBy: { createdAt: "asc" },
-      take: input.batchSize,
-      include: {
-        lead: {
-          select: {
-            email: true,
-            phone: true,
-            whatsappOptIn: true,
-            emailOptIn: true,
-            emailUnsubscribedAt: true,
-            voiceOptIn: true,
-          },
-        },
-        customer: {
-          select: {
-            email: true,
-            phone: true,
-            leads: {
-              where: { archivedAt: null },
-              take: 1,
-              orderBy: { updatedAt: "desc" },
+    const lockedRecipients = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id::text AS id
+      FROM campaign_recipients
+      WHERE company_id = ${companyId}::uuid
+        AND campaign_id = ${campaignId}::uuid
+        AND status = 'ELIGIBLE'::"CampaignRecipientStatus"
+      ORDER BY created_at ASC
+      LIMIT ${input.batchSize}
+      FOR UPDATE SKIP LOCKED
+    `;
+    const eligibleBatch = lockedRecipients.length
+      ? await tx.campaignRecipient.findMany({
+          where: { companyId, campaignId, id: { in: lockedRecipients.map((row) => row.id) } },
+          orderBy: { createdAt: "asc" },
+          include: {
+            lead: {
               select: {
+                email: true,
+                phone: true,
                 whatsappOptIn: true,
+                whatsappOptedOutAt: true,
                 emailOptIn: true,
                 emailUnsubscribedAt: true,
                 voiceOptIn: true,
               },
             },
+            customer: {
+              select: {
+                email: true,
+                phone: true,
+                leads: {
+                  where: { archivedAt: null },
+                  take: 1,
+                  orderBy: { updatedAt: "desc" },
+                  select: {
+                    whatsappOptIn: true,
+                    whatsappOptedOutAt: true,
+                    emailOptIn: true,
+                    emailUnsubscribedAt: true,
+                    voiceOptIn: true,
+                  },
+                },
+              },
+            },
           },
-        },
-      },
-    });
+        })
+      : [];
 
     const now = new Date();
     let simulatedSent = 0;
@@ -1327,6 +1424,7 @@ export async function executeSimulatedCampaignBatch(
           email: recipient.lead?.email ?? recipient.customer?.email,
           phone: recipient.lead?.phone ?? recipient.customer?.phone,
           whatsappOptIn: linkedLead?.whatsappOptIn,
+          whatsappOptedOutAt: linkedLead?.whatsappOptedOutAt,
           emailOptIn: linkedLead?.emailOptIn,
           emailUnsubscribedAt: linkedLead?.emailUnsubscribedAt,
           voiceOptIn: linkedLead?.voiceOptIn,
@@ -1401,7 +1499,7 @@ export async function executeSimulatedCampaignBatch(
         sentCount,
         suppressedRecipients,
         eligibleRecipients: remainingEligible + sentCount,
-        updatedByUserId: ctx.userId,
+        updatedByUserId: actorUserId,
       },
       include: {
         audiences: true,
@@ -1416,10 +1514,11 @@ export async function executeSimulatedCampaignBatch(
       data: {
         companyId,
         campaignId,
-        actorUserId: ctx.userId,
+        actorUserId,
         fromStatus: campaign.status,
         toStatus: nextStatus,
         eventType: "SIMULATED_BATCH_EXECUTED",
+        workflowRunId: workflowRunId ?? null,
         notes: `Simulated batch processed ${eligibleBatch.length} recipients (${simulatedSent} sent, ${newlySuppressed} suppressed).`,
         metadataJson: {
           simulatedSent,
@@ -1443,13 +1542,15 @@ export async function executeSimulatedCampaignBatch(
         remainingEligible,
         status: nextStatus,
       },
-      idempotencyKey: `campaign:${campaignId}:sim:${now.toISOString()}:${simulatedSent}:${newlySuppressed}`,
+      idempotencyKey: workflowRunId
+        ? `campaign:${campaignId}:workflow-run:${workflowRunId}`
+        : `campaign:${campaignId}:sim:${now.toISOString()}:${simulatedSent}:${newlySuppressed}`,
     });
 
     await writeAuditLog(
       {
         companyId,
-        actorUserId: ctx.userId,
+        actorUserId,
         action: "campaign.simulated_executed",
         resourceType: "campaign",
         resourceId: campaignId,
@@ -1476,4 +1577,90 @@ export async function executeSimulatedCampaignBatch(
       },
     };
   });
+}
+
+export async function executeSimulatedCampaignBatch(
+  ctx: AuthContext,
+  campaignId: string,
+  input: ExecuteSimulatedCampaignInput,
+  ipAddress?: string | null
+) {
+  requirePermission(ctx, "campaigns:manage");
+  resolveScopedCompanyId(ctx, input.companyId);
+  void input;
+  void campaignId;
+  void ipAddress;
+  throw new ServiceError(
+    "STAGE7_WORKFLOW_REQUIRED",
+    "Campaign execution must be started by a Stage 7 workflow.",
+    409
+  );
+}
+
+export async function executeCampaignBatchFromWorkflow(params: {
+  companyId: string;
+  campaignId: string;
+  workflowRunId: string;
+  batchSize?: number;
+}) {
+  const validWorkflowRun = await runInTenantTransaction(params.companyId, false, async (tx) =>
+    tx.$queryRaw<Array<{ id: string }>>`
+      SELECT wr.id::text AS id
+      FROM workflow_runs wr
+      INNER JOIN automation_events ae
+        ON ae.id = wr.trigger_event_id
+       AND ae.company_id = wr.company_id
+      WHERE wr.id = ${params.workflowRunId}::uuid
+        AND wr.company_id = ${params.companyId}::uuid
+        AND ae.aggregate_type = 'campaign'
+        AND ae.aggregate_id = ${params.campaignId}::text
+        AND ae.event_type = 'campaign.approval_requested'
+      LIMIT 1
+    `
+  );
+  if (validWorkflowRun.length === 0) {
+    throw new ServiceError(
+      "CAMPAIGN_WORKFLOW_RUN_REQUIRED",
+      "Campaign execution must be associated with its tenant-scoped Stage 7 workflow run.",
+      403
+    );
+  }
+
+  const batchSize = params.batchSize ?? 50;
+  let result = await runSimulatedCampaignBatch(
+    params.companyId,
+    params.campaignId,
+    { batchSize },
+    null,
+    null,
+    params.workflowRunId
+  );
+  let batches = 1;
+  while (result.batchSummary.remainingEligible > 0) {
+    if (batches >= 100) {
+      throw new ServiceError(
+        "CAMPAIGN_EXECUTION_LIMIT",
+        "Campaign execution exceeded the Stage 7 workflow batch safety limit.",
+        409
+      );
+    }
+    const next = await runSimulatedCampaignBatch(
+      params.companyId,
+      params.campaignId,
+      { batchSize },
+      null,
+      null,
+      params.workflowRunId
+    );
+    if (next.batchSummary.processed === 0 && next.batchSummary.remainingEligible > 0) {
+      throw new ServiceError(
+        "CAMPAIGN_EXECUTION_BUSY",
+        "Eligible campaign recipients remain but could not be claimed for execution.",
+        409
+      );
+    }
+    result = next;
+    batches += 1;
+  }
+  return result;
 }

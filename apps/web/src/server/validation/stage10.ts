@@ -124,8 +124,49 @@ export const campaignListQuerySchema = z.object({
 export const campaignAudienceFilterSchema = z.object({
   leadStatuses: z.array(z.string().trim().min(1).max(40)).max(15).optional(),
   leadSources: z.array(z.string().trim().min(1).max(40)).max(15).optional(),
+  leadIds: z.array(z.string().uuid()).max(50).optional(),
   intent: z.enum(["BUY", "RENT", "INVEST"]).optional(),
   preferredLocation: z.string().trim().max(160).optional(),
+});
+
+export const campaignAiAssistSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  objective: z.string().trim().min(8).max(1000),
+  channel: z.nativeEnum(CommunicationChannel),
+  idempotencyKey: z.string().trim().regex(/^[a-zA-Z0-9:_.-]{4,180}$/).optional(),
+});
+
+export const campaignAiOptimizationSchema = z.object({
+  companyId: z.string().uuid().optional(),
+  idempotencyKey: z.string().trim().regex(/^[a-zA-Z0-9:_.-]{4,180}$/).optional(),
+});
+
+export const campaignAnalyticsQuerySchema = z.object({
+  companyId: z.string().uuid().optional(),
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+  channel: z.nativeEnum(CommunicationChannel).optional(),
+  status: z.nativeEnum(CampaignStatus).optional(),
+  campaignId: z.string().uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(25),
+  compareIds: z
+    .string()
+    .optional()
+    .transform((value) =>
+      value
+        ? value
+            .split(",")
+            .map((id) => id.trim())
+            .filter((id) => /^[0-9a-fA-F-]{36}$/.test(id))
+            .slice(0, 10)
+        : []
+    ),
+});
+
+export const campaignAiAssistanceMetadataSchema = z.object({
+  objective: z.string().trim().min(8).max(1000),
+  agentRunId: z.string().uuid(),
 });
 
 export const updateCampaignSchema = z.object({
@@ -192,6 +233,7 @@ export const createCampaignSchema = z.object({
   scheduledAt: z.string().datetime().optional(),
   templateRefType: z.string().trim().max(48).optional(),
   templateRefId: z.string().uuid().optional(),
+  aiAssistance: campaignAiAssistanceMetadataSchema.optional(),
   audience: z
     .object({
       name: z.string().trim().min(2).max(140),
@@ -228,3 +270,6 @@ export type CampaignAudiencePreviewInput = z.infer<typeof campaignAudiencePrevie
 export type MaterializeRecipientsInput = z.infer<typeof materializeRecipientsSchema>;
 export type ExecuteSimulatedCampaignInput = z.infer<typeof executeSimulatedCampaignSchema>;
 export type CampaignRecipientsQuery = z.infer<typeof campaignRecipientsQuerySchema>;
+export type CampaignAiAssistInput = z.infer<typeof campaignAiAssistSchema>;
+export type CampaignAiOptimizationInput = z.infer<typeof campaignAiOptimizationSchema>;
+export type CampaignAnalyticsQuery = z.infer<typeof campaignAnalyticsQuerySchema>;

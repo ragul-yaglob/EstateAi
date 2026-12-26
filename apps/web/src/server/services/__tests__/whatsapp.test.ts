@@ -68,6 +68,7 @@ vi.mock("@/server/db/prisma", async (importOriginal) => {
 });
 
 import {
+  getWhatsAppConfig,
   listConversations,
   parseMetaWebhookPayload,
   sendConversationMessage,
@@ -299,6 +300,11 @@ describe("WhatsApp RBAC & SALES_REP Scoping", () => {
         assignedToUserId: companyAOwner.userId,
       })
     ).rejects.toBeInstanceOf(AuthorizationError);
+  });
+
+  it("blocks SALES_REP from reading tenant integration configuration", async () => {
+    await expect(getWhatsAppConfig(companyARep)).rejects.toBeInstanceOf(AuthorizationError);
+    expect(mockIntegFindUnique).not.toHaveBeenCalled();
   });
 
   it("scopes SALES_REP conversation listing to assigned conversations or owned leads", async () => {

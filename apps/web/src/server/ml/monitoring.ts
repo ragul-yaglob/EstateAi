@@ -4,6 +4,7 @@ import { assertCanQueryManagerInsights } from "@/server/ai-agents/security";
 import { getActiveModelVersion, listTenantModelVersions } from "@/server/ml/model-registry";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_MONITORING_SAMPLE = 2000;
 
 export interface PsiDriftResult {
   featureName: string;
@@ -103,95 +104,123 @@ export async function getTenantMlMonitoringSummary(
   const since30d = new Date(now.getTime() - 30 * DAY_MS);
 
   const dbSummary = await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
-    const [activeModel, allModels, preds30d, detScores30d, labeledSnaps, recentSnaps, embVersions] =
-      await Promise.all([
-        getActiveModelVersion(tx, companyId, "lead_conversion"),
-        listTenantModelVersions(tx, companyId, "lead_conversion"),
-        tx.aiLeadPrediction.findMany({
-          where: { companyId, predictedAt: { gte: since30d } },
-          orderBy: { predictedAt: "desc" },
-          take: 2000,
-          select: {
-            leadId: true,
-            scoringEngine: true,
-            conversionProbability: true,
-            calibrationTier: true,
-            priorityBand: true,
-            dropOffRiskScore: true,
-            predictedAt: true,
-          },
-        }),
-        tx.aiLeadScore.findMany({
-          where: {
-            companyId,
-            scoringEngine: "DETERMINISTIC_V1",
-            scoredAt: { gte: since30d },
-          },
-          orderBy: { scoredAt: "desc" },
-          take: 2000,
-          select: { leadId: true, totalScore: true, scoredAt: true },
-        }),
-        tx.aiLeadFeatureSnapshot.findMany({
-          where: { companyId, labelConverted: { not: null } },
-          orderBy: { cutoffAt: "desc" },
-          take: 1000,
-          select: { leadSource: true, budgetMidpointBucket: true },
-        }),
-        tx.aiLeadFeatureSnapshot.findMany({
-          where: { companyId, createdAt: { gte: since30d } },
-          orderBy: { createdAt: "desc" },
-          take: 1000,
-          select: { leadSource: true, budgetMidpointBucket: true },
-        }),
-        tx.aiEmbeddingVersion.findMany({
-          where: { companyId },
-          orderBy: { createdAt: "desc" },
-          take: 50,
-          select: {
-            id: true,
-            scope: true,
-            modelName: true,
-            versionTag: true,
-            status: true,
-            isActive: true,
-            expectedCount: true,
-            completedCount: true,
-            failedCount: true,
-            activatedAt: true,
-            updatedAt: true,
-          },
-        }),
-      ]);
+    const predictionWindow30d = { companyId, predictedAt: { gte: since30d, lte: now } };
+    const predictionWindow7d = { companyId, predictedAt: { gte: since7d, lte: now } };
+    const fallbackPrediction = {
+      OR: [
+        { conversionProbability: null },
+        { calibrationTier: "INSUFFICIENT_DATA" as const },
+        { scoringEngine: { not: "ML_CONVERSION_V1" } },
+      ],
+    };
 
-      const total30d = preds30d.length;
-      const fallback30d = preds30d.filter(
-        (p) =>
-          p.conversionProbability === null ||
-          p.calibrationTier === "INSUFFICIENT_DATA" ||
-          p.scoringEngine !== "ML_CONVERSION_V1"
-      ).length;
+    const [
+      activeModel,
+      allModels,
+      preds30d,
+      detScores30d,
+      labeledSnaps,
+      recentSnaps,
+      embVersions,
+      predictionCount30d,
+      fallbackCount30d,
+      predictionCount7d,
+      fallbackCount7d,
+      highDropOffCount30d,
+      labeledSnapshotCount,
+      recentSnapshotCount30d,
+    ] = await Promise.all([
+      getActiveModelVersion(tx, companyId, "lead_conversion"),
+      listTenantModelVersions(tx, companyId, "lead_conversion"),
+      tx.aiLeadPrediction.findMany({
+        where: predictionWindow30d,
+        orderBy: { predictedAt: "desc" },
+        take: MAX_MONITORING_SAMPLE,
+        select: {
+          leadId: true,
+          scoringEngine: true,
+          conversionProbability: true,
+          calibrationTier: true,
+          priorityBand: true,
+          dropOffRiskScore: true,
+          predictedAt: true,
+        },
+      }),
+      tx.aiLeadScore.findMany({
+        where: {
+          companyId,
+          scoringEngine: "DETERMINISTIC_V1",
+          scoredAt: { gte: since30d, lte: now },
+        },
+        orderBy: { scoredAt: "desc" },
+        take: MAX_MONITORING_SAMPLE,
+        select: { leadId: true, totalScore: true, scoredAt: true },
+      }),
+      tx.aiLeadFeatureSnapshot.findMany({
+        where: { companyId, labelConverted: { not: null } },
+        orderBy: { cutoffAt: "desc" },
+        take: 1000,
+        select: { leadSource: true, budgetMidpointBucket: true },
+      }),
+      tx.aiLeadFeatureSnapshot.findMany({
+        where: { companyId, createdAt: { gte: since30d, lte: now } },
+        orderBy: { createdAt: "desc" },
+        take: 1000,
+        select: { leadSource: true, budgetMidpointBucket: true },
+      }),
+      tx.aiEmbeddingVersion.findMany({
+        where: { companyId },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+        select: {
+          id: true,
+          scope: true,
+          modelName: true,
+          versionTag: true,
+          status: true,
+          isActive: true,
+          expectedCount: true,
+          completedCount: true,
+          failedCount: true,
+          activatedAt: true,
+          updatedAt: true,
+        },
+      }),
+      tx.aiLeadPrediction.count({ where: predictionWindow30d }),
+      tx.aiLeadPrediction.count({
+        where: { ...predictionWindow30d, ...fallbackPrediction },
+      }),
+      tx.aiLeadPrediction.count({ where: predictionWindow7d }),
+      tx.aiLeadPrediction.count({
+        where: { ...predictionWindow7d, ...fallbackPrediction },
+      }),
+      tx.aiLeadPrediction.count({
+        where: {
+          ...predictionWindow30d,
+          dropOffRiskScore: { gte: 0.7 },
+        },
+      }),
+      tx.aiLeadFeatureSnapshot.count({
+        where: { companyId, labelConverted: { not: null } },
+      }),
+      tx.aiLeadFeatureSnapshot.count({
+        where: { companyId, createdAt: { gte: since30d, lte: now } },
+      }),
+    ]);
 
-      const preds7d = preds30d.filter((p) => p.predictedAt >= since7d);
-      const total7d = preds7d.length;
-      const fallback7d = preds7d.filter(
-        (p) =>
-          p.conversionProbability === null ||
-          p.calibrationTier === "INSUFFICIENT_DATA" ||
-          p.scoringEngine !== "ML_CONVERSION_V1"
-      ).length;
+      const total30d = predictionCount30d;
+      const fallback30d = fallbackCount30d;
+      const total7d = predictionCount7d;
+      const fallback7d = fallbackCount7d;
 
       // Prediction probability histogram (only non-null ML probabilities)
       const histLabels = ["0-20%", "20-40%", "40-60%", "60-80%", "80-100%"];
       const histCounts = [0, 0, 0, 0, 0];
       let probSum = 0;
       let probCount = 0;
-      let highDropOffCount = 0;
 
       const latestMlByLead = new Map<string, number>();
       for (const p of preds30d) {
-        if (typeof p.dropOffRiskScore === "number" && p.dropOffRiskScore >= 0.7) {
-          highDropOffCount += 1;
-        }
         if (typeof p.conversionProbability === "number") {
           const clamped = Math.max(0, Math.min(1, p.conversionProbability));
           const idx = Math.min(4, Math.floor(clamped * 5));
@@ -294,8 +323,10 @@ export async function getTenantMlMonitoringSummary(
           last30dTotal: total30d,
           last30dFallbackCount: fallback30d,
           last30dFallbackRate: total30d > 0 ? Number((fallback30d / total30d).toFixed(4)) : null,
-          highDropOffCount30d: highDropOffCount,
+          highDropOffCount30d,
           meanMlProbability30d: probCount > 0 ? Number((probSum / probCount).toFixed(4)) : null,
+          analysisSampleCount: preds30d.length,
+          analysisSampleLimit: MAX_MONITORING_SAMPLE,
           distribution: histLabels.map((bucket, idx) => ({
             bucket,
             count: histCounts[idx],
@@ -310,8 +341,10 @@ export async function getTenantMlMonitoringSummary(
             pairedCount > 0 ? Number((absDiffSum / pairedCount).toFixed(4)) : null,
         },
         snapshots: {
-          labeledCount: labeledSnaps.length,
-          recent30dCount: recentSnaps.length,
+          labeledCount: labeledSnapshotCount,
+          recent30dCount: recentSnapshotCount30d,
+          labeledSampleCount: labeledSnaps.length,
+          recent30dSampleCount: recentSnaps.length,
         },
         driftIndicators,
         embeddings: {

@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import {
   CommunicationChannel,
+  FollowUpType,
+  LeadPriority,
+  LeadStatus,
   Prisma,
   WorkflowRunStatus,
   WorkflowStepStatus,
@@ -8,6 +11,7 @@ import {
 import { prisma, runInTenantTransaction } from "@/server/db/prisma";
 import { ServiceError } from "@/server/http/api-response";
 import { writeAuditLog } from "@/server/services/audit.service";
+import { createRoleNotifications } from "@/server/services/notification.service";
 import { hasHeaderInjection } from "@/server/validation/email";
 import {
   APPROVAL_GATED_ACTION_TYPES,
@@ -45,6 +49,11 @@ import {
   isWithinTenantSchedule,
 } from "@/server/services/voice.service";
 import { emitAutomationEvent, type EmitAutomationEventParams } from "@/server/workflows/events";
+import {
+  buildLeadStatusTimestampPatch,
+  isValidLeadStatusTransition,
+  syncLeadFollowUpSummary,
+} from "@/server/services/crm-helpers";
 
 export { emitAutomationEvent, type EmitAutomationEventParams };
 
@@ -1009,6 +1018,7 @@ export async function executeLiveWorkflowStep(params: {
     | "FAILED";
   nextHandle: string;
   nextRunAt?: Date;
+  repeatCurrentNode?: boolean;
   waitEventType?: string;
   waitChannel?: CommunicationChannel;
   waitLeadId?: string | null;
@@ -1054,6 +1064,7 @@ export async function executeLiveWorkflowStep(params: {
     where: { id: params.runId },
     include: {
       lead: true,
+      triggerEvent: true,
     },
   });
   if (!run || run.companyId !== params.companyId) {
@@ -1109,6 +1120,350 @@ export async function executeLiveWorkflowStep(params: {
   if (params.node.type === "TRIGGER") {
     await upsertStep("SUCCEEDED", { output: { nextHandle: "default" } });
     return { outcome: "ADVANCE", nextHandle: "default" };
+  }
+
+  if (params.node.type === "CAMPAIGN_APPROVAL") {
+    const triggerEvent = run.triggerEvent;
+    if (
+      !triggerEvent ||
+      triggerEvent.aggregateType !== "campaign" ||
+      triggerEvent.eventType !== "campaign.approval_requested"
+    ) {
+      const message = "Campaign approval nodes require a campaign.approval_requested workflow event.";
+      await upsertStep("FAILED", { errorMessage: message });
+      return { outcome: "FAILED", nextHandle: "default", errorMessage: message };
+    }
+
+    const campaignId = triggerEvent.aggregateId;
+    if (params.bypassApprovalGateOnce) {
+      await runInTenantTransaction(params.companyId, false, async (tx) => {
+        const approval = await tx.workflowApproval.findFirst({
+          where: {
+            companyId: params.companyId,
+            runId: run.id,
+            nodeId: params.node.id,
+            status: "APPROVED",
+          },
+          select: { id: true, decidedByUserId: true, decisionNotes: true },
+        });
+        if (!approval) {
+          throw new ServiceError(
+            "CAMPAIGN_APPROVAL_NOT_GRANTED",
+            "Stage 7 approval is required before this campaign can proceed.",
+            409
+          );
+        }
+
+        await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id::text AS id
+          FROM campaigns
+          WHERE id = ${campaignId}::uuid
+            AND company_id = ${params.companyId}::uuid
+          FOR UPDATE
+        `;
+        const campaign = await tx.campaign.findFirst({
+          where: { id: campaignId, companyId: params.companyId },
+          select: { id: true, name: true, status: true },
+        });
+        if (!campaign || campaign.status !== "PENDING_APPROVAL") {
+          throw new ServiceError(
+            "CAMPAIGN_NOT_PENDING_APPROVAL",
+            "Campaign is no longer awaiting Stage 7 approval.",
+            409
+          );
+        }
+
+        const linkedCampaignApproval = await tx.campaignApproval.updateMany({
+          where: {
+            companyId: params.companyId,
+            campaignId,
+            workflowApprovalId: approval.id,
+          },
+          data: {
+            status: "APPROVED",
+            decidedByUserId: approval.decidedByUserId,
+            decidedAt: new Date(),
+            decisionNotes: approval.decisionNotes,
+          },
+        });
+        if (linkedCampaignApproval.count !== 1) {
+          throw new ServiceError(
+            "CAMPAIGN_APPROVAL_LINK_MISSING",
+            "The Stage 7 approval is not linked to this campaign.",
+            409
+          );
+        }
+        await tx.campaign.update({
+          where: { id: campaignId },
+          data: {
+            status: "APPROVED",
+            updatedByUserId: approval.decidedByUserId,
+          },
+        });
+        await tx.campaignExecutionHistory.create({
+          data: {
+            companyId: params.companyId,
+            campaignId,
+            actorUserId: approval.decidedByUserId,
+            fromStatus: "PENDING_APPROVAL",
+            toStatus: "APPROVED",
+            eventType: "WORKFLOW_APPROVED",
+            workflowRunId: run.id,
+            notes: approval.decisionNotes,
+          },
+        });
+      });
+
+      await upsertStep("SUCCEEDED", {
+        output: { nextHandle: "default", campaignId, mode: "STAGE7_APPROVED" },
+      });
+      return { outcome: "ADVANCE", nextHandle: "default" };
+    }
+
+    const expiresAt = new Date(
+      Date.now() +
+        Math.max(1, Math.min(336, Number(params.node.config.approvalExpiryHours ?? 72))) *
+          60 *
+          60 *
+          1000
+    );
+    const stepLog = await upsertStep("WAITING_APPROVAL", {
+      output: { expiresAt: expiresAt.toISOString(), campaignId },
+    });
+
+    await runInTenantTransaction(params.companyId, false, async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id::text AS id
+        FROM campaigns
+        WHERE id = ${campaignId}::uuid
+          AND company_id = ${params.companyId}::uuid
+        FOR UPDATE
+      `;
+      const campaign = await tx.campaign.findFirst({
+        where: { id: campaignId, companyId: params.companyId },
+        select: { id: true, name: true, status: true },
+      });
+      if (!campaign || campaign.status !== "PENDING_APPROVAL") {
+        throw new ServiceError(
+          "CAMPAIGN_NOT_PENDING_APPROVAL",
+          "Campaign is no longer awaiting Stage 7 approval.",
+          409
+        );
+      }
+
+      const linkedApproval = await tx.campaignApproval.findFirst({
+        where: {
+          companyId: params.companyId,
+          campaignId,
+          status: "PENDING",
+          workflowApprovalId: { not: null },
+        },
+        select: { id: true },
+      });
+      if (linkedApproval) {
+        throw new ServiceError(
+          "CAMPAIGN_APPROVAL_ALREADY_LINKED",
+          "A pending Stage 7 approval already exists for this campaign.",
+          409
+        );
+      }
+
+      const workflowApproval = await tx.workflowApproval.create({
+        data: {
+          companyId: params.companyId,
+          runId: run.id,
+          stepLogId: stepLog.id,
+          workflowVersionId: params.workflowVersionId,
+          nodeId: params.node.id,
+          actionType: "CAMPAIGN_APPROVAL",
+          status: "PENDING",
+          draftedPayloadJson: { campaignId, mode: "SIMULATED" },
+          complianceSnapshotJson: { mode: "SIMULATED" },
+          expiresAt,
+        },
+        select: { id: true },
+      });
+      await createRoleNotifications(tx, {
+        companyId: params.companyId,
+        roles: ["COMPANY_OWNER", "COMPANY_ADMIN", "SALES_MANAGER"],
+        type: "WORKFLOW",
+        title: "Campaign approval required",
+        body: `${campaign.name} requires Stage 7 approval.`,
+        href: "/console/workflows",
+        dedupeKey: `workflow-approval:${workflowApproval.id}`,
+      });
+      const pendingCampaignApproval = await tx.campaignApproval.findFirst({
+        where: { companyId: params.companyId, campaignId, status: "PENDING" },
+        select: { id: true },
+      });
+      if (pendingCampaignApproval) {
+        await tx.campaignApproval.update({
+          where: { id: pendingCampaignApproval.id },
+          data: {
+            workflowApprovalId: workflowApproval.id,
+            requestedByUserId:
+              typeof triggerEvent.payloadJson === "object" &&
+              triggerEvent.payloadJson !== null &&
+              "requestedByUserId" in triggerEvent.payloadJson &&
+              typeof triggerEvent.payloadJson.requestedByUserId === "string"
+                ? triggerEvent.payloadJson.requestedByUserId
+                : null,
+            expiresAt,
+          },
+        });
+      } else {
+        await tx.campaignApproval.create({
+          data: {
+            companyId: params.companyId,
+            campaignId,
+            workflowApprovalId: workflowApproval.id,
+            status: "PENDING",
+            requestedByUserId:
+              typeof triggerEvent.payloadJson === "object" &&
+              triggerEvent.payloadJson !== null &&
+              "requestedByUserId" in triggerEvent.payloadJson &&
+              typeof triggerEvent.payloadJson.requestedByUserId === "string"
+                ? triggerEvent.payloadJson.requestedByUserId
+                : null,
+            expiresAt,
+          },
+        });
+      }
+    });
+
+    return { outcome: "WAIT_APPROVAL", nextHandle: "default", nextRunAt: expiresAt };
+  }
+
+  if (params.node.type === "CAMPAIGN_SCHEDULE") {
+    const triggerEvent = run.triggerEvent;
+    if (
+      !triggerEvent ||
+      triggerEvent.aggregateType !== "campaign" ||
+      triggerEvent.eventType !== "campaign.approval_requested"
+    ) {
+      const message = "Campaign scheduling requires a campaign.approval_requested workflow event.";
+      await upsertStep("FAILED", { errorMessage: message });
+      return { outcome: "FAILED", nextHandle: "default", errorMessage: message };
+    }
+    const campaignId = triggerEvent.aggregateId;
+    const { scheduledAt, paused } = await runInTenantTransaction(params.companyId, false, async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id::text AS id
+        FROM campaigns
+        WHERE id = ${campaignId}::uuid
+          AND company_id = ${params.companyId}::uuid
+        FOR UPDATE
+      `;
+      const campaign = await tx.campaign.findFirst({
+        where: { id: campaignId, companyId: params.companyId },
+        select: { status: true, scheduledAt: true },
+      });
+      if (!campaign || !["APPROVED", "SCHEDULED", "RUNNING", "PAUSED"].includes(campaign.status)) {
+        throw new ServiceError(
+          "CAMPAIGN_NOT_APPROVED",
+          "Only an approved campaign can be scheduled by Stage 7.",
+          409
+        );
+      }
+
+      if (campaign.status === "PAUSED") {
+        return { scheduledAt: new Date(Date.now() + 60_000), paused: true };
+      }
+
+      const runAt = campaign.scheduledAt ?? new Date();
+      if (campaign.status !== "SCHEDULED") {
+        await tx.campaign.update({
+          where: { id: campaignId },
+          data: {
+            status: "SCHEDULED",
+            scheduledAt: runAt,
+            updatedByUserId: params.actorUserId ?? null,
+          },
+        });
+        await tx.campaignExecutionHistory.create({
+          data: {
+            companyId: params.companyId,
+            campaignId,
+            actorUserId: params.actorUserId ?? null,
+            fromStatus: "APPROVED",
+            toStatus: "SCHEDULED",
+            eventType: "WORKFLOW_SCHEDULED",
+            workflowRunId: run.id,
+            notes: "Scheduled by the Stage 7 workflow engine.",
+          },
+        });
+      }
+      return { scheduledAt: runAt, paused: false };
+    });
+
+    if (paused) {
+      await upsertStep("WAITING", {
+        output: { nextRunAt: scheduledAt.toISOString(), mode: "STAGE7_PAUSED" },
+      });
+      return {
+        outcome: "WAIT",
+        nextHandle: "default",
+        nextRunAt: scheduledAt,
+        repeatCurrentNode: true,
+      };
+    }
+
+    if (scheduledAt.getTime() > Date.now()) {
+      await upsertStep("WAITING", {
+        output: { nextRunAt: scheduledAt.toISOString(), mode: "STAGE7_SCHEDULED" },
+      });
+      return {
+        outcome: "WAIT",
+        nextHandle: "default",
+        nextRunAt: scheduledAt,
+        repeatCurrentNode: true,
+      };
+    }
+    await upsertStep("SUCCEEDED", {
+      output: { nextHandle: "default", mode: "STAGE7_SCHEDULED" },
+    });
+    return { outcome: "ADVANCE", nextHandle: "default" };
+  }
+
+  if (params.node.type === "CAMPAIGN_EXECUTE_SIMULATED") {
+    const triggerEvent = run.triggerEvent;
+    if (
+      !triggerEvent ||
+      triggerEvent.aggregateType !== "campaign" ||
+      triggerEvent.eventType !== "campaign.approval_requested"
+    ) {
+      const message = "Campaign execution requires a Stage 7 campaign workflow event.";
+      await upsertStep("FAILED", { errorMessage: message });
+      return { outcome: "FAILED", nextHandle: "default", errorMessage: message };
+    }
+    await upsertStep("RUNNING");
+    try {
+      const { executeCampaignBatchFromWorkflow } = await import(
+        "@/server/services/campaign.service"
+      );
+      const result = await executeCampaignBatchFromWorkflow({
+        companyId: params.companyId,
+        campaignId: triggerEvent.aggregateId,
+        workflowRunId: run.id,
+        batchSize:
+          typeof params.node.config.batchSize === "number"
+            ? Math.max(1, Math.min(50, Math.floor(params.node.config.batchSize)))
+            : 50,
+      });
+      await upsertStep("SUCCEEDED", {
+        output: {
+          nextHandle: "default",
+          campaignId: triggerEvent.aggregateId,
+          ...result.batchSummary,
+        },
+      });
+      return { outcome: "ADVANCE", nextHandle: "default" };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Campaign execution failed in Stage 7.";
+      await upsertStep("FAILED", { errorMessage: message });
+      throw error;
+    }
   }
 
   if (params.node.type === "DELAY") {
@@ -1187,10 +1542,43 @@ export async function executeLiveWorkflowStep(params: {
         return { skipped: "No lead attached to workflow run." };
       }
       if (params.node.type === "CRM_UPDATE_STATUS") {
-        const nextStatus = String(params.node.config.status ?? "INTERESTED");
+        const configuredStatus = params.node.config.status ?? "INTERESTED";
+        if (configuredStatus === "CONVERTED") {
+          throw new ServiceError(
+            "WORKFLOW_CONVERSION_REQUIRED",
+            "Workflow status actions cannot convert a lead; use the customer conversion flow.",
+            409
+          );
+        }
+        if (
+          typeof configuredStatus !== "string" ||
+          !Object.values(LeadStatus).includes(configuredStatus as LeadStatus)
+        ) {
+          throw new ServiceError(
+            "INVALID_WORKFLOW_LEAD_STATUS",
+            "Workflow status action has an unsupported lead status.",
+            400
+          );
+        }
+        const nextStatus = configuredStatus as LeadStatus;
+        const currentStatus = leadSnap.status as LeadStatus;
+        if (!isValidLeadStatusTransition(currentStatus, nextStatus)) {
+          throw new ServiceError(
+            "INVALID_LEAD_STATUS_TRANSITION",
+            `Workflow cannot move a lead from ${currentStatus} to ${nextStatus}.`,
+            409
+          );
+        }
+        if (currentStatus === nextStatus) return { status: nextStatus, unchanged: true };
+        if (!run.lead) {
+          throw new ServiceError("LEAD_NOT_FOUND", "Lead not found for workflow status action.", 404);
+        }
         await tx.lead.update({
           where: { id: run.leadId },
-          data: { status: nextStatus as never },
+          data: {
+            status: nextStatus,
+            ...buildLeadStatusTimestampPatch(nextStatus, run.lead),
+          },
         });
         await tx.leadActivity.create({
           data: {
@@ -1198,8 +1586,27 @@ export async function executeLiveWorkflowStep(params: {
             leadId: run.leadId,
             actorUserId: params.actorUserId ?? null,
             activityType: "WORKFLOW_EXECUTED",
-            summary: `Workflow updated lead status to ${nextStatus}`,
+            summary: `Workflow updated lead status from ${currentStatus} to ${nextStatus}`,
           },
+        });
+        await writeAuditLog(
+          {
+            companyId: params.companyId,
+            actorUserId: params.actorUserId ?? null,
+            action: "lead.status_changed",
+            resourceType: "lead",
+            resourceId: run.leadId,
+            metadata: { previousStatus: currentStatus, nextStatus, source: "workflow" },
+          },
+          tx
+        );
+        await emitAutomationEvent(tx, {
+          companyId: params.companyId,
+          eventType: "lead.status_changed",
+          aggregateType: "lead",
+          aggregateId: run.leadId,
+          payload: { previousStatus: currentStatus, nextStatus, source: "workflow" },
+          idempotencyKey: `workflow:${run.id}:${stepKey}:lead-status`,
         });
         return { status: nextStatus };
       }
@@ -1223,6 +1630,9 @@ export async function executeLiveWorkflowStep(params: {
         if (!assignee) {
           return { skipped: "No active sales representative available for assignment." };
         }
+        if (leadSnap.assignedToUserId === assignee.id) {
+          return { assignedToUserId: assignee.id, unchanged: true };
+        }
         await tx.lead.update({
           where: { id: run.leadId },
           data: { assignedToUserId: assignee.id },
@@ -1236,33 +1646,93 @@ export async function executeLiveWorkflowStep(params: {
             summary: `Workflow assigned lead to ${assignee.fullName}`,
           },
         });
+        await writeAuditLog(
+          {
+            companyId: params.companyId,
+            actorUserId: params.actorUserId ?? null,
+            action: "lead.assigned",
+            resourceType: "lead",
+            resourceId: run.leadId,
+            metadata: {
+              previousAssigneeId: leadSnap.assignedToUserId,
+              nextAssigneeId: assignee.id,
+              source: "workflow",
+            },
+          },
+          tx
+        );
+        await emitAutomationEvent(tx, {
+          companyId: params.companyId,
+          eventType: "lead.assigned",
+          aggregateType: "lead",
+          aggregateId: run.leadId,
+          payload: { previousAssigneeId: leadSnap.assignedToUserId, nextAssigneeId: assignee.id },
+          idempotencyKey: `workflow:${run.id}:${stepKey}:lead-assigned`,
+        });
         return { assignedToUserId: assignee.id };
       }
       if (params.node.type === "CRM_CREATE_FOLLOW_UP") {
-        const dueHours = Math.max(1, Number(params.node.config.dueHoursFromNow ?? 24));
+        const rawDueHours = Number(params.node.config.dueHoursFromNow ?? 24);
+        const rawType = params.node.config.followUpType ?? "SITE_VISIT";
+        const rawPriority = params.node.config.priority ?? "HIGH";
+        if (!Number.isInteger(rawDueHours) || rawDueHours < 1 || rawDueHours > 720) {
+          throw new ServiceError("INVALID_WORKFLOW_FOLLOW_UP", "Workflow follow-up due hours must be between 1 and 720.", 400);
+        }
+        if (
+          typeof rawType !== "string" ||
+          !Object.values(FollowUpType).includes(rawType as FollowUpType) ||
+          typeof rawPriority !== "string" ||
+          !Object.values(LeadPriority).includes(rawPriority as LeadPriority)
+        ) {
+          throw new ServiceError("INVALID_WORKFLOW_FOLLOW_UP", "Workflow follow-up type or priority is invalid.", 400);
+        }
+        const dueHours = rawDueHours;
+        const dueAt = new Date(Date.now() + dueHours * 60 * 60 * 1000);
+        const title = String(params.node.config.title ?? "Workflow Follow-up").trim().slice(0, 190);
         const fu = await tx.followUp.create({
           data: {
             companyId: params.companyId,
             leadId: run.leadId,
             assignedToUserId: leadSnap.assignedToUserId ?? params.actorUserId ?? null,
-            title: String(params.node.config.title ?? "Workflow Follow-up").slice(0, 190),
-            followUpType: String(params.node.config.followUpType ?? "SITE_VISIT") as never,
-            priority: String(params.node.config.priority ?? "HIGH") as never,
-            dueAt: new Date(Date.now() + dueHours * 60 * 60 * 1000),
+            title: title.length >= 2 ? title : "Workflow Follow-up",
+            followUpType: rawType as FollowUpType,
+            priority: rawPriority as LeadPriority,
+            dueAt,
             notes: "Scheduled automatically by EstateAI Workflow Engine",
           },
           select: { id: true, dueAt: true },
         });
+        await syncLeadFollowUpSummary(tx, run.leadId, params.companyId);
         await tx.leadActivity.create({
           data: {
             companyId: params.companyId,
             leadId: run.leadId,
             actorUserId: params.actorUserId ?? null,
-            activityType: "WORKFLOW_EXECUTED",
-            summary: `Workflow scheduled follow-up: ${String(params.node.config.title ?? "Follow-up")}`,
+            activityType: "FOLLOW_UP_CREATED",
+            summary: `Workflow scheduled follow-up: ${title}`,
+            metadataJson: { followUpId: fu.id, dueAt: fu.dueAt.toISOString() },
           },
         });
-        return { followUpId: fu.id };
+        await writeAuditLog(
+          {
+            companyId: params.companyId,
+            actorUserId: params.actorUserId ?? null,
+            action: "follow_up.created",
+            resourceType: "follow_up",
+            resourceId: fu.id,
+            metadata: { leadId: run.leadId, source: "workflow", followUpType: rawType, priority: rawPriority },
+          },
+          tx
+        );
+        await emitAutomationEvent(tx, {
+          companyId: params.companyId,
+          eventType: "follow_up.created",
+          aggregateType: "follow_up",
+          aggregateId: fu.id,
+          payload: { leadId: run.leadId, dueAt: fu.dueAt.toISOString(), source: "workflow" },
+          idempotencyKey: `workflow:${run.id}:${stepKey}:follow-up`,
+        });
+        return { followUpId: fu.id, dueAt: fu.dueAt.toISOString() };
       }
       if (params.node.type === "CRM_RECOMMEND_PROPERTIES") {
         const matches = await findMatchingAvailableProperties(
@@ -1377,21 +1847,33 @@ export async function executeLiveWorkflowStep(params: {
       });
 
       const { redactPiiObject } = await import("@/server/ai-agents/pii");
-      await prisma.workflowApproval.create({
-        data: {
+      await runInTenantTransaction(params.companyId, false, async (tx) => {
+        const approval = await tx.workflowApproval.create({
+          data: {
+            companyId: params.companyId,
+            runId: run.id,
+            stepLogId: stepLog.id,
+            workflowVersionId: params.workflowVersionId,
+            nodeId: params.node.id,
+            leadId: run.leadId,
+            channel: aiChannel,
+            actionType: "AI_RUN_AGENT",
+            status: "PENDING",
+            draftedPayloadJson: redactPiiObject(params.node.config),
+            complianceSnapshotJson: complianceSnapshot as unknown as Prisma.InputJsonValue,
+            expiresAt,
+          },
+          select: { id: true },
+        });
+        await createRoleNotifications(tx, {
           companyId: params.companyId,
-          runId: run.id,
-          stepLogId: stepLog.id,
-          workflowVersionId: params.workflowVersionId,
-          nodeId: params.node.id,
-          leadId: run.leadId,
-          channel: aiChannel,
-          actionType: "AI_RUN_AGENT",
-          status: "PENDING",
-          draftedPayloadJson: redactPiiObject(params.node.config),
-          complianceSnapshotJson: complianceSnapshot as unknown as Prisma.InputJsonValue,
-          expiresAt,
-        },
+          roles: ["COMPANY_OWNER", "COMPANY_ADMIN", "SALES_MANAGER"],
+          type: "WORKFLOW",
+          title: "Workflow approval required",
+          body: `An AI agent step requires approval: ${params.node.label}.`,
+          href: "/console/workflows",
+          dedupeKey: `workflow-approval:${approval.id}`,
+        });
       });
 
       if (run.leadId) {
@@ -1520,21 +2002,33 @@ export async function executeLiveWorkflowStep(params: {
       output: { expiresAt: expiresAt.toISOString(), channel },
     });
 
-    await prisma.workflowApproval.create({
-      data: {
+    await runInTenantTransaction(params.companyId, false, async (tx) => {
+      const approval = await tx.workflowApproval.create({
+        data: {
+          companyId: params.companyId,
+          runId: run.id,
+          stepLogId: stepLog.id,
+          workflowVersionId: params.workflowVersionId,
+          nodeId: params.node.id,
+          leadId: run.leadId,
+          channel,
+          actionType: params.node.type,
+          status: "PENDING",
+          draftedPayloadJson: params.node.config as Prisma.InputJsonValue,
+          complianceSnapshotJson: complianceSnapshot as unknown as Prisma.InputJsonValue,
+          expiresAt,
+        },
+        select: { id: true },
+      });
+      await createRoleNotifications(tx, {
         companyId: params.companyId,
-        runId: run.id,
-        stepLogId: stepLog.id,
-        workflowVersionId: params.workflowVersionId,
-        nodeId: params.node.id,
-        leadId: run.leadId,
-        channel,
-        actionType: params.node.type,
-        status: "PENDING",
-        draftedPayloadJson: params.node.config as Prisma.InputJsonValue,
-        complianceSnapshotJson: complianceSnapshot as unknown as Prisma.InputJsonValue,
-        expiresAt,
-      },
+        roles: ["COMPANY_OWNER", "COMPANY_ADMIN", "SALES_MANAGER"],
+        type: "WORKFLOW",
+        title: "Workflow approval required",
+        body: `A workflow action requires approval: ${params.node.label}.`,
+        href: "/console/workflows",
+        dedupeKey: `workflow-approval:${approval.id}`,
+      });
     });
 
     if (run.leadId) {
@@ -1964,6 +2458,9 @@ export async function advanceLockedWorkflowRun(params: {
   if (!run || run.lockToken !== params.lockToken) {
     return "FAILED";
   }
+  if (["COMPLETED", "FAILED", "EXPIRED", "CANCELLED"].includes(run.status)) {
+    return run.status;
+  }
 
   // Strictly read pinned immutable version graph
   const nodes = (run.workflowVersion.nodesJson ?? []) as unknown as WorkflowNodeInput[];
@@ -2046,13 +2543,13 @@ export async function advanceLockedWorkflowRun(params: {
 
     if (stepRes.outcome === "WAIT") {
       const outgoing = edges.filter((e) => e.source === node.id);
-      const nextNodeId = outgoing[0]?.target ?? null;
+      const nextNodeId = stepRes.repeatCurrentNode ? node.id : outgoing[0]?.target ?? null;
       await prisma.workflowRun.update({
         where: { id: run.id },
         data: {
           status: nextNodeId ? "WAITING" : "COMPLETED",
           currentNodeId: nextNodeId,
-          stepsExecuted: stepsExecuted + 1,
+          stepsExecuted: stepsExecuted + (stepRes.repeatCurrentNode ? 0 : 1),
           nextRunAt: nextNodeId ? stepRes.nextRunAt ?? null : null,
           lockToken: null,
           lockedBy: null,

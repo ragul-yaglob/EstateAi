@@ -864,7 +864,97 @@ export function DashboardView({
           )}
         </section>
 
-        {/* E. Recent Activity */}
+        {/* E. Appointments & Automation Overview */}
+        {data.operationsSummary && (
+          <section aria-labelledby="operations-overview-heading">
+            <div className="mb-3 flex items-baseline justify-between">
+              <h2
+                id="operations-overview-heading"
+                className="text-xs font-semibold uppercase tracking-wider text-slate-600"
+              >
+                Appointments &amp; Automation Summary
+              </h2>
+              <span className="text-[11px] text-slate-500">
+                {data.scope.roleScope === "OWN_METRICS" ? "Assigned appointments" : "Tenant-wide"}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <Panel className="min-w-0">
+                <PanelHeader>
+                  <PanelTitle>Appointments &amp; Site Visits</PanelTitle>
+                </PanelHeader>
+                <PanelContent className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
+                  <div>
+                    <div className="text-slate-500">Scheduled</div>
+                    <div className="mt-1 font-mono text-lg font-semibold text-slate-900">
+                      {data.operationsSummary.appointments.scheduled}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Confirmed</div>
+                    <div className="mt-1 font-mono text-lg font-semibold text-blue-700">
+                      {data.operationsSummary.appointments.confirmed}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Completed</div>
+                    <div className="mt-1 font-mono text-lg font-semibold text-emerald-700">
+                      {data.operationsSummary.appointments.completed}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Cancel / No-Show</div>
+                    <div className="mt-1 font-mono text-lg font-semibold text-amber-700">
+                      {data.operationsSummary.appointments.cancelledOrNoShow}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Upcoming Visits</div>
+                    <div className="mt-1 font-mono text-lg font-semibold text-slate-900">
+                      {data.operationsSummary.appointments.upcomingSiteVisits}
+                    </div>
+                  </div>
+                </PanelContent>
+              </Panel>
+
+              {data.operationsSummary.automation && (
+                <Panel className="min-w-0">
+                  <PanelHeader>
+                    <PanelTitle>Workflows &amp; Campaigns</PanelTitle>
+                  </PanelHeader>
+                  <PanelContent className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                    <div>
+                      <div className="text-slate-500">Active Workflows</div>
+                      <div className="mt-1 font-mono text-lg font-semibold text-slate-900">
+                        {data.operationsSummary.automation.activeWorkflows}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">Pending Approvals</div>
+                      <div className="mt-1 font-mono text-lg font-semibold text-amber-700">
+                        {data.operationsSummary.automation.pendingApprovals}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">Total Campaigns</div>
+                      <div className="mt-1 font-mono text-lg font-semibold text-slate-900">
+                        {data.operationsSummary.automation.totalCampaigns}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">Completed Campaigns</div>
+                      <div className="mt-1 font-mono text-lg font-semibold text-emerald-700">
+                        {data.operationsSummary.automation.completedCampaigns}
+                      </div>
+                    </div>
+                  </PanelContent>
+                </Panel>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* F. Recent Activity */}
         <section aria-labelledby="recent-activity-heading">
           <Panel>
             <PanelHeader>

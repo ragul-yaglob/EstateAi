@@ -269,6 +269,8 @@ def test_training_tiers_and_temporal_validation(tmp_path: Path):
         artifact_root=tmp_path,
     )
     assert eval_summary.outcome == "VALIDATED"
+    assert eval_summary.train_split is None
+    assert eval_summary.calibration_split is None
 
 
 def test_leakage_and_pii_rejection():

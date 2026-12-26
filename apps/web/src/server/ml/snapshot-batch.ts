@@ -5,7 +5,9 @@ import { assertCanManageAiAgents } from "@/server/ai-agents/security";
 import { buildSanitizedAiAuditMetadata } from "@/server/ai-agents/pii";
 import { writeAuditLog } from "@/server/services/audit.service";
 import {
+  computeLatestSignalAtByLead,
   extractLeakageSafeLeadFeatures,
+  isFeatureSnapshotFreshForLead,
   persistLeadFeatureSnapshot,
   DEFAULT_ML_SNAPSHOT_RETENTION_DAYS,
 } from "@/server/ml/features";
@@ -199,22 +201,38 @@ export async function runTenantBatchLeadPredictions(
         },
         orderBy: { updatedAt: "desc" },
         take: safeBatch * 2,
-        select: { id: true },
+        select: { id: true, updatedAt: true },
       });
 
       if (!staleCutoff || leads.length === 0) {
         return leads.slice(0, safeBatch).map((l) => l.id);
       }
 
-      const recentPreds = await tx.aiLeadPrediction.findMany({
-        where: {
-          companyId,
-          leadId: { in: leads.map((l) => l.id) },
-          predictedAt: { gte: staleCutoff },
-        },
-        select: { leadId: true },
-      });
-      const freshSet = new Set(recentPreds.map((p) => p.leadId));
+      const [recentPreds, latestSignalByLead] = await Promise.all([
+        tx.aiLeadPrediction.findMany({
+          where: {
+            companyId,
+            leadId: { in: leads.map((l) => l.id) },
+            predictedAt: { gte: staleCutoff },
+          },
+          select: {
+            leadId: true,
+            featureSnapshot: { select: { cutoffAt: true } },
+          },
+        }),
+        computeLatestSignalAtByLead(tx, companyId, leads),
+      ]);
+      const freshSet = new Set(
+        recentPreds
+          .filter((prediction) => {
+            const latestSignalAt = latestSignalByLead.get(prediction.leadId);
+            return (
+              latestSignalAt !== undefined &&
+              isFeatureSnapshotFreshForLead(prediction.featureSnapshot?.cutoffAt, latestSignalAt)
+            );
+          })
+          .map((prediction) => prediction.leadId)
+      );
       return leads
         .filter((l) => !freshSet.has(l.id))
         .slice(0, safeBatch)

@@ -33,6 +33,10 @@ import {
 import { createWhatsAppProvider } from "@/server/whatsapp/provider";
 import { createEmailProvider } from "@/server/email/provider";
 import { createVoiceProvider } from "@/server/voice/provider";
+import {
+  executeApprovedAiToolCall,
+  markAiToolApprovalRejected,
+} from "@/server/ai-agents/approval";
 
 export async function listWorkflows(ctx: AuthContext, query: WorkflowListQuery) {
   requirePermission(ctx, "workflows:manage");
@@ -558,6 +562,37 @@ export async function expireOverdueWorkflowApprovals(
       },
     });
 
+    if (row.action_type === "AI_TOOL_ACTION") {
+      await runInTenantTransaction(row.company_id, false, async (tx) =>
+        markAiToolApprovalRejected(tx, {
+          companyId: row.company_id,
+          workflowApprovalId: row.id,
+          actorUserId: null,
+          notes: "Approval expired before a decision.",
+          status: "EXPIRED",
+        })
+      );
+    }
+
+    const campaignApproval = await prisma.campaignApproval.findFirst({
+      where: { companyId: row.company_id, workflowApprovalId: row.id },
+      select: { id: true, campaignId: true },
+    });
+    if (campaignApproval) {
+      await prisma.campaignApproval.update({
+        where: { id: campaignApproval.id },
+        data: { status: "EXPIRED" },
+      });
+      await prisma.campaign.updateMany({
+        where: {
+          id: campaignApproval.campaignId,
+          companyId: row.company_id,
+          status: "PENDING_APPROVAL",
+        },
+        data: { status: "DRAFT" },
+      });
+    }
+
     if (row.lead_id) {
       await prisma.leadActivity.create({
         data: {
@@ -629,6 +664,97 @@ export async function decideWorkflowApproval(
     );
   }
 
+  if (decision === "REJECT" && pre.actionType === "AI_TOOL_ACTION") {
+    await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+      const runLocks = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+        SELECT id::text AS id, status::text AS status
+        FROM workflow_runs
+        WHERE id = ${pre.runId}::uuid
+          AND company_id = ${companyId}::uuid
+        FOR UPDATE
+      `;
+      const runLock = runLocks[0];
+      if (!runLock || runLock.status !== "WAITING_APPROVAL") {
+        throw new ServiceError(
+          "WORKFLOW_RUN_NOT_APPROVAL_ELIGIBLE",
+          "The linked workflow run is cancelled or no longer awaiting approval.",
+          409
+        );
+      }
+
+      const rejected = await tx.$queryRaw<Array<{ id: string }>>`
+        UPDATE workflow_approvals
+        SET status = 'REJECTED'::"WorkflowApprovalStatus",
+            decided_by_user_id = ${ctx.userId}::uuid,
+            decided_at = clock_timestamp(),
+            decision_notes = ${input.notes ?? null},
+            updated_at = clock_timestamp()
+        WHERE id = ${pre.id}::uuid
+          AND company_id = ${companyId}::uuid
+          AND status = 'PENDING'::"WorkflowApprovalStatus"
+          AND expires_at > clock_timestamp()
+        RETURNING id::text AS id
+      `;
+      if (rejected.length === 0) {
+        const current = await tx.workflowApproval.findFirst({
+          where: { id: pre.id, companyId },
+          select: { status: true, expiresAt: true },
+        });
+        if (
+          current &&
+          (current.status === "EXPIRED" || current.expiresAt.getTime() <= Date.now())
+        ) {
+          throw new ServiceError("APPROVAL_EXPIRED", "Approval expired before rejection.", 410);
+        }
+        throw new ServiceError(
+          "APPROVAL_ALREADY_DECIDED",
+          "Approval was already decided by another request.",
+          409
+        );
+      }
+
+      if (pre.stepLogId) {
+        await tx.workflowStepLog.update({
+          where: { id: pre.stepLogId },
+          data: {
+            status: "REJECTED",
+            complianceReason: input.notes ?? "Rejected by operator.",
+          },
+        });
+      }
+      await markAiToolApprovalRejected(tx, {
+        companyId,
+        workflowApprovalId: pre.id,
+        actorUserId: ctx.userId,
+        notes: input.notes ?? null,
+        status: "REJECTED",
+      });
+      await tx.workflowRun.update({
+        where: { id: pre.runId },
+        data: {
+          status: "CANCELLED",
+          errorMessage: `Rejected by operator: ${input.notes ?? "No notes"}`,
+          nextRunAt: null,
+          completedAt: new Date(),
+        },
+      });
+      await writeAuditLog(
+        {
+          companyId,
+          actorUserId: ctx.userId,
+          action: "workflow.approval_rejected",
+          resourceType: "workflow_approval",
+          resourceId: pre.id,
+          metadata: { runId: pre.runId, notes: input.notes ?? null },
+          ipAddress,
+        },
+        tx
+      );
+    });
+
+    return { status: "REJECTED" as const, runStatus: "CANCELLED" as const };
+  }
+
   if (decision === "REJECT") {
     await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
       await tx.workflowApproval.update({
@@ -648,6 +774,48 @@ export async function decideWorkflowApproval(
             complianceReason: input.notes ?? "Rejected by operator.",
           },
         });
+      }
+      if (pre.actionType === "AI_TOOL_ACTION") {
+        await markAiToolApprovalRejected(tx, {
+          companyId,
+          workflowApprovalId: pre.id,
+          actorUserId: ctx.userId,
+          notes: input.notes ?? null,
+          status: "REJECTED",
+        });
+      }
+      const campaignApproval = await tx.campaignApproval.findFirst({
+        where: { companyId, workflowApprovalId: pre.id },
+        select: { id: true, campaignId: true },
+      });
+      if (campaignApproval) {
+        await tx.campaignApproval.update({
+          where: { id: campaignApproval.id },
+          data: {
+            status: "REJECTED",
+            decidedByUserId: ctx.userId,
+            decidedAt: new Date(),
+            decisionNotes: input.notes ?? null,
+          },
+        });
+        const campaignUpdate = await tx.campaign.updateMany({
+          where: { id: campaignApproval.campaignId, companyId, status: "PENDING_APPROVAL" },
+          data: { status: "DRAFT", updatedByUserId: ctx.userId },
+        });
+        if (campaignUpdate.count > 0) {
+          await tx.campaignExecutionHistory.create({
+            data: {
+              companyId,
+              campaignId: campaignApproval.campaignId,
+              actorUserId: ctx.userId,
+              fromStatus: "PENDING_APPROVAL",
+              toStatus: "DRAFT",
+              eventType: "WORKFLOW_REJECTED",
+              workflowRunId: pre.runId,
+              notes: input.notes ?? null,
+            },
+          });
+        }
       }
       await tx.workflowRun.update({
         where: { id: pre.runId },
@@ -677,8 +845,25 @@ export async function decideWorkflowApproval(
 
   // Atomic check at DB wall clock (trigger trg_workflow_approvals_enforce_expiry also backs this)
   const lockToken = crypto.randomUUID();
+  let aiToolApprovalCompleted = false;
   try {
     await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
+      const runLocks = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+        SELECT id::text AS id, status::text AS status
+        FROM workflow_runs
+        WHERE id = ${pre.runId}::uuid
+          AND company_id = ${companyId}::uuid
+        FOR UPDATE
+      `;
+      const runLock = runLocks[0];
+      if (!runLock || runLock.status !== "WAITING_APPROVAL") {
+        throw new ServiceError(
+          "WORKFLOW_RUN_NOT_APPROVAL_ELIGIBLE",
+          "The linked workflow run is cancelled or no longer awaiting approval.",
+          409
+        );
+      }
+
       const updated = await tx.$queryRaw<Array<{ id: string }>>`
         UPDATE workflow_approvals
         SET status = 'APPROVED'::"WorkflowApprovalStatus",
@@ -693,6 +878,23 @@ export async function decideWorkflowApproval(
         RETURNING id::text AS id
       `;
       if (updated.length === 0) {
+        const current = await tx.workflowApproval.findFirst({
+          where: { id: pre.id, companyId },
+          select: { status: true, expiresAt: true },
+        });
+        if (
+          current &&
+          (current.status === "EXPIRED" || current.expiresAt.getTime() <= Date.now())
+        ) {
+          throw new ServiceError("APPROVAL_EXPIRED", "Approval expired before commitment.", 410);
+        }
+        if (current && current.status !== "PENDING") {
+          throw new ServiceError(
+            "APPROVAL_ALREADY_DECIDED",
+            `Approval was already ${current.status.toLowerCase()}.`,
+            409
+          );
+        }
         throw new ServiceError("APPROVAL_EXPIRED", "Approval expired before commitment.", 410);
       }
 
@@ -707,6 +909,47 @@ export async function decideWorkflowApproval(
           nextRunAt: null,
         },
       });
+
+      if (pre.actionType === "AI_TOOL_ACTION") {
+        if (!pre.stepLogId) {
+          throw new ServiceError(
+            "AI_TOOL_APPROVAL_STEP_MISSING",
+            "AI tool approval is missing its workflow step record.",
+            409
+          );
+        }
+        const toolResult = await executeApprovedAiToolCall(tx, {
+          companyId,
+          workflowApprovalId: pre.id,
+          leadId: pre.leadId,
+          approvedByUserId: ctx.userId,
+        });
+        await tx.workflowStepLog.update({
+          where: { id: pre.stepLogId },
+          data: {
+            status: "SUCCEEDED",
+            outputJson: {
+              outcome: "AI_TOOL_APPROVED",
+              toolCallId: toolResult.toolCallId,
+              toolName: toolResult.toolName,
+            },
+          },
+        });
+        await tx.workflowRun.update({
+          where: { id: pre.runId },
+          data: {
+            status: "COMPLETED",
+            currentNodeId: null,
+            nextRunAt: null,
+            lockToken: null,
+            lockedBy: null,
+            leaseExpiresAt: null,
+            completedAt: new Date(),
+            stepsExecuted: { increment: 1 },
+          },
+        });
+        aiToolApprovalCompleted = true;
+      }
 
       await writeAuditLog(
         {
@@ -729,6 +972,10 @@ export async function decideWorkflowApproval(
       "Approval expired at database validation and cannot execute.",
       410
     );
+  }
+
+  if (aiToolApprovalCompleted) {
+    return { status: "APPROVED" as const, runStatus: "COMPLETED" as const };
   }
 
   const runStatus = await advanceLockedWorkflowRun({
@@ -919,8 +1166,10 @@ export async function retryWorkflowRun(
     }
 
     // Increment stepsExecuted cycle slightly on FAILED retry so a fresh stepIdempotencyKey is permitted cleanly
-    const updated = await tx.workflowRun.update({
-      where: { id: existing.id },
+    const claimed = await tx.workflowRun.updateMany({
+      // Claim with compare-and-set so concurrent retry requests cannot both
+      // restart the same PENDING/FAILED run and dispatch its side effects twice.
+      where: { id: existing.id, companyId, status: existing.status },
       data: {
         status: "RUNNING",
         retryCount: { increment: 1 },
@@ -932,6 +1181,13 @@ export async function retryWorkflowRun(
         completedAt: null,
       },
     });
+    if (claimed.count !== 1) {
+      throw new ServiceError(
+        "WORKFLOW_RUN_RETRY_CONFLICT",
+        "This workflow run changed while retry was being requested. Refresh its status before retrying.",
+        409
+      );
+    }
 
     await writeAuditLog(
       {
@@ -946,7 +1202,7 @@ export async function retryWorkflowRun(
       tx
     );
 
-    return updated;
+    return existing;
   });
 
   const finalStatus = await advanceLockedWorkflowRun({
@@ -969,9 +1225,19 @@ export async function cancelWorkflowRun(
   const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
 
   return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
-    const existing = await tx.workflowRun.findFirst({ where: { id: runId, companyId } });
+    const existing = await tx.workflowRun.findFirst({
+      where: { id: runId, companyId },
+      select: { id: true, status: true, triggerEventId: true },
+    });
     if (!existing) {
       throw new ServiceError("WORKFLOW_RUN_NOT_FOUND", "Workflow run not found.", 404);
+    }
+    if (["COMPLETED", "FAILED", "EXPIRED", "CANCELLED"].includes(existing.status)) {
+      throw new ServiceError(
+        "WORKFLOW_RUN_ALREADY_TERMINAL",
+        `Workflow run is already ${existing.status.toLowerCase()}.`,
+        409
+      );
     }
     const cancelled = await tx.workflowRun.update({
       where: { id: existing.id },
@@ -983,6 +1249,51 @@ export async function cancelWorkflowRun(
         completedAt: new Date(),
       },
     });
+    const pendingApprovals = await tx.workflowApproval.findMany({
+      where: { companyId, runId: existing.id, status: "PENDING" },
+      select: { id: true, stepLogId: true, actionType: true },
+    });
+    await tx.workflowApproval.updateMany({
+      where: { companyId, runId: existing.id, status: "PENDING" },
+      data: {
+        status: "REJECTED",
+        decidedByUserId: ctx.userId,
+        decidedAt: new Date(),
+        decisionNotes: "Workflow run cancelled.",
+      },
+    });
+    if (pendingApprovals.length > 0) {
+      const approvalIds = pendingApprovals.map((approval) => approval.id);
+      for (const approval of pendingApprovals) {
+        if (approval.actionType === "AI_TOOL_ACTION") {
+          await markAiToolApprovalRejected(tx, {
+            companyId,
+            workflowApprovalId: approval.id,
+            actorUserId: ctx.userId,
+            notes: "Workflow run cancelled.",
+            status: "REJECTED",
+          });
+        }
+      }
+      await tx.campaignApproval.updateMany({
+        where: { companyId, workflowApprovalId: { in: approvalIds }, status: "PENDING" },
+        data: {
+          status: "REJECTED",
+          decidedByUserId: ctx.userId,
+          decidedAt: new Date(),
+          decisionNotes: "Workflow run cancelled.",
+        },
+      });
+      const stepLogIds = pendingApprovals
+        .map((approval) => approval.stepLogId)
+        .filter((id): id is string => Boolean(id));
+      if (stepLogIds.length > 0) {
+        await tx.workflowStepLog.updateMany({
+          where: { id: { in: stepLogIds }, companyId },
+          data: { status: "REJECTED", complianceReason: "Workflow run cancelled." },
+        });
+      }
+    }
     await writeAuditLog(
       {
         companyId,

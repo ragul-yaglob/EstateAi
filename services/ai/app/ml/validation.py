@@ -128,6 +128,7 @@ def evaluate_holdout_predictions(
     deterministic_probs: np.ndarray | None = None,
     active_model_brier: float | None = None,
     n_bootstrap: int = 1000,
+    require_full_splits: bool = True,
 ) -> MlValidationSummary:
     if len(y_true) == 0 or np.min(y_true) == np.max(y_true):
         return MlValidationSummary(
@@ -190,14 +191,17 @@ def evaluate_holdout_predictions(
         )
 
     reasons: list[str] = []
-    if (
+    missing_full_splits = require_full_splits and (
         not train_counts
         or not cal_counts
-        or not holdout_counts
         or train_counts.positive < SPLIT_MIN_TRAIN_CLASS
         or train_counts.negative < SPLIT_MIN_TRAIN_CLASS
         or cal_counts.positive < SPLIT_MIN_CAL_CLASS
         or cal_counts.negative < SPLIT_MIN_CAL_CLASS
+    )
+    if (
+        missing_full_splits
+        or not holdout_counts
         or holdout_counts.positive < SPLIT_MIN_HOLDOUT_CLASS
         or holdout_counts.negative < SPLIT_MIN_HOLDOUT_CLASS
     ):

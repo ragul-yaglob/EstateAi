@@ -154,11 +154,12 @@ function formatWhatsAppConfig(
 }
 
 export async function getWhatsAppConfig(ctx: AuthContext, targetCompanyId?: string) {
-  const scope = resolveCrmScope(ctx, targetCompanyId);
+  requirePermission(ctx, "integrations:manage");
+  const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
 
-  return runInTenantTransaction(scope.companyId, scope.isSuperAdmin, async (tx) => {
+  return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
     const integration = await tx.integration.findUnique({
-      where: { companyId_channel: { companyId: scope.companyId, channel: "WHATSAPP" } },
+      where: { companyId_channel: { companyId, channel: "WHATSAPP" } },
     });
 
     return formatWhatsAppConfig(integration);

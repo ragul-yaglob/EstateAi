@@ -304,10 +304,11 @@ export async function removeGlobalVoiceDnd(
 }
 
 export async function getVoiceProviderConfig(ctx: AuthContext, targetCompanyId?: string) {
-  const scope = resolveCrmScope(ctx, targetCompanyId);
-  return runInTenantTransaction(scope.companyId, scope.isSuperAdmin, async (tx) => {
+  requirePermission(ctx, "integrations:manage");
+  const companyId = assertSameTenant(ctx, targetCompanyId ?? ctx.companyId);
+  return runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
     const integ = await tx.integration.findUnique({
-      where: { companyId_channel: { companyId: scope.companyId, channel: "VOICE" } },
+      where: { companyId_channel: { companyId, channel: "VOICE" } },
     });
     return formatVoiceProviderConfig(integ);
   });

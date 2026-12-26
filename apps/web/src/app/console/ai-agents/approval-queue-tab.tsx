@@ -116,7 +116,9 @@ export function ApprovalQueueTab({
       }
       onSuccess(
         decisionModal.mode === "APPROVE"
-          ? "Approval granted and verified through execution-time compliance rules."
+          ? decisionModal.item.actionType === "AI_TOOL_ACTION"
+            ? "Stage 7 approval recorded. The approved tenant-scoped AI action was processed without external dispatch."
+            : "Approval granted and verified through execution-time compliance rules."
           : "Approval request rejected and workflow run halted safely."
       );
       setDecisionModal(null);
@@ -161,7 +163,7 @@ export function ApprovalQueueTab({
           <EmptyState
             icon={ShieldCheck}
             title="No AI approvals in queue"
-            description="Human-gated AI_RUN_AGENT workflow steps and AI-drafted communications will appear here for review."
+            description="Human-gated AI_RUN_AGENT workflow steps, standalone AI tool proposals, and AI-drafted communications will appear here for review."
           />
         ) : (
           <Table>

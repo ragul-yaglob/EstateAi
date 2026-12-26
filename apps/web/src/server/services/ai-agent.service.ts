@@ -837,8 +837,8 @@ export async function executeSupervisorAgentTurn(
         thread_id: threadId,
         message_text: input.messageText,
         active_language: input.activeLanguage,
-        allow_ollama: input.allowOllama ?? prep.config.allowOllama,
-        model_name: input.modelName ?? prep.config.modelName,
+        allow_ollama: prep.config.allowOllama,
+        model_name: prep.config.modelName,
         lead: prep.leadCtx.leadSnapshot,
         customer_claimed_memory: customerClaimedMemory,
         recent_turns: Array.isArray(cpState.recentTurns) ? cpState.recentTurns.slice(-8) : [],
@@ -1069,6 +1069,9 @@ export async function simulateAgentTurn(
         }),
         loadEffectiveAgentConfig(tx, companyId, input.agentType),
       ]);
+      if (!config.enabled) {
+        throw new ServiceError("AGENT_DISABLED", `${input.agentType} is disabled for this company.`, 409);
+      }
       return {
         companyId,
         companyName: company?.name ?? "EstateAI",
@@ -1092,8 +1095,8 @@ export async function simulateAgentTurn(
       thread_id: input.threadId ?? `sim-${input.leadId}`,
       message_text: input.messageText,
       active_language: input.activeLanguage,
-      allow_ollama: input.allowOllama ?? prep.config.allowOllama,
-      model_name: input.modelName ?? prep.config.modelName,
+      allow_ollama: prep.config.allowOllama,
+      model_name: prep.config.modelName,
       lead: prep.leadCtx.leadSnapshot,
       customer_claimed_memory: {},
       recent_turns: [],
@@ -1319,6 +1322,9 @@ export async function getSalesIntelligenceBrief(
     async (tx) => {
       const { companyId } = await assertCanAssistLead(tx, ctx, input.companyId, leadId);
       const config = await loadEffectiveAgentConfig(tx, companyId, "SALES_INTELLIGENCE");
+      if (!config.enabled) {
+        throw new ServiceError("AGENT_DISABLED", "SALES_INTELLIGENCE is disabled for this company.", 409);
+      }
       const acq = await acquireOrReplayAgentRun(tx, {
         companyId,
         idempotencyKey,
@@ -1391,8 +1397,8 @@ export async function getSalesIntelligenceBrief(
       actor_user_id: ctx.userId,
       actor_role: ctx.role,
       idempotency_key: idempotencyKey,
-      allow_ollama: input.allowOllama ?? prep.config.allowOllama,
-      model_name: input.modelName ?? prep.config.modelName,
+      allow_ollama: prep.config.allowOllama,
+      model_name: prep.config.modelName,
       lead: prep.leadCtx.leadSnapshot,
       recent_activities: prep.activities.map((a) => ({
         activity_type: a.activityType,
@@ -1476,6 +1482,9 @@ export async function queryManagerAssistant(
 
   const prep = await runInTenantTransaction(companyId, ctx.role === "SUPER_ADMIN", async (tx) => {
     const config = await loadEffectiveAgentConfig(tx, companyId, "MANAGER_ASSISTANT");
+    if (!config.enabled) {
+      throw new ServiceError("AGENT_DISABLED", "MANAGER_ASSISTANT is disabled for this company.", 409);
+    }
     const acq = await acquireOrReplayAgentRun(tx, {
       companyId,
       idempotencyKey,
@@ -1552,8 +1561,8 @@ export async function queryManagerAssistant(
       actor_role: ctx.role,
       idempotency_key: idempotencyKey,
       question: input.question,
-      allow_ollama: input.allowOllama ?? prep.config.allowOllama,
-      model_name: input.modelName ?? prep.config.modelName,
+      allow_ollama: prep.config.allowOllama,
+      model_name: prep.config.modelName,
       authorized_metrics: prep.authorizedMetrics,
       knowledge_snippets: prep.knowledgeSnippets.map((k) => ({
         chunk_id: k.chunkId,

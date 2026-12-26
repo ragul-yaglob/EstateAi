@@ -1,8 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   computeForecastProjection,
   wilsonScoreInterval,
 } from "@/server/ml/forecasting";
+import {
+  computeLatestSignalAtByLead,
+  isFeatureSnapshotFreshForLead,
+} from "@/server/ml/features";
 import { computePsi } from "@/server/ml/monitoring";
 import { computeDropOffRiskScore } from "@/server/ml/snapshot-batch";
 import {
@@ -109,5 +113,44 @@ describe("Stage 9 Phase 4 — Forecasting, Drift PSI, Drop-Off Risk & Validation
       page: 2,
       limit: 25,
     });
+  });
+
+  it("invalidates snapshot freshness when event-derived signals arrive after cutoffAt", async () => {
+    const tLead = new Date("2026-12-20T09:00:00Z");
+    const tCutoff = new Date("2026-12-20T10:00:00Z");
+    const tInbound = new Date("2026-12-20T11:30:00Z");
+    const tOverdue = new Date("2026-12-20T12:00:00Z");
+
+    const mockTx = {
+      communicationLog: {
+        groupBy: vi.fn().mockResolvedValue([
+          { leadId: "lead-1", _max: { createdAt: tInbound, openedAt: null, clickedAt: null } },
+        ]),
+      },
+      voiceCallLog: { groupBy: vi.fn().mockResolvedValue([]) },
+      followUp: {
+        groupBy: vi
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([{ leadId: "lead-2", _max: { dueAt: tOverdue } }]),
+      },
+      leadPropertyInterest: { groupBy: vi.fn().mockResolvedValue([]) },
+      leadActivity: { groupBy: vi.fn().mockResolvedValue([]) },
+    };
+
+    const latestByLead = await computeLatestSignalAtByLead(
+      mockTx as never,
+      "comp-1",
+      [
+        { id: "lead-1", updatedAt: tLead },
+        { id: "lead-2", updatedAt: tLead },
+        { id: "lead-3", updatedAt: tLead },
+      ],
+      new Date("2026-12-20T12:15:00Z")
+    );
+
+    expect(isFeatureSnapshotFreshForLead(tCutoff, latestByLead.get("lead-1")!)).toBe(false);
+    expect(isFeatureSnapshotFreshForLead(tCutoff, latestByLead.get("lead-2")!)).toBe(false);
+    expect(isFeatureSnapshotFreshForLead(tCutoff, latestByLead.get("lead-3")!)).toBe(true);
   });
 });

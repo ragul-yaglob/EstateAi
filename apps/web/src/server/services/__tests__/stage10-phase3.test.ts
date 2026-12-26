@@ -7,6 +7,7 @@ import {
   campaignAudiencePreviewSchema,
   campaignListQuerySchema,
   campaignRecipientsQuerySchema,
+  campaignAnalyticsQuerySchema,
   executeSimulatedCampaignSchema,
   materializeRecipientsSchema,
   updateCampaignSchema,
@@ -14,6 +15,19 @@ import {
 
 describe("Stage 10 Phase 3 — Campaign Validation & Compliance", () => {
   it("validates campaign query, update, preview, and execution schemas", () => {
+    expect(
+      campaignAnalyticsQuerySchema.parse({
+        from: "2026-01-01T00:00:00.000Z",
+        to: "2026-01-31T23:59:59.000Z",
+        channel: "EMAIL",
+        status: "COMPLETED",
+        compareIds: "123e4567-e89b-12d3-a456-426614174000,invalid",
+      })
+    ).toMatchObject({
+      channel: "EMAIL",
+      status: "COMPLETED",
+      compareIds: ["123e4567-e89b-12d3-a456-426614174000"],
+    });
     expect(
       campaignListQuerySchema.parse({
         search: "Villa",
@@ -83,11 +97,33 @@ describe("Stage 10 Phase 3 — Campaign Validation & Compliance", () => {
       eligible: false,
       suppressionReason: "WHATSAPP_OPT_OUT",
     });
+    expect(evaluateRecipientCompliance({ phone: "+919876543210" }, ctx)).toEqual({
+      eligible: false,
+      suppressionReason: "WHATSAPP_OPT_OUT",
+    });
+    expect(
+      evaluateRecipientCompliance(
+        {
+          phone: "+919876543210",
+          whatsappOptIn: true,
+          whatsappOptedOutAt: new Date(),
+        },
+        ctx
+      )
+    ).toEqual({
+      eligible: false,
+      suppressionReason: "WHATSAPP_OPT_OUT",
+    });
     expect(
       evaluateRecipientCompliance({ phone: "+919876543210", whatsappOptIn: true }, ctx)
     ).toEqual({
       eligible: true,
       suppressionReason: null,
+    });
+    ctx.requireOptIn = false;
+    expect(evaluateRecipientCompliance({ phone: "+919876543210" }, ctx)).toEqual({
+      eligible: false,
+      suppressionReason: "WHATSAPP_OPT_OUT",
     });
   });
 
@@ -125,6 +161,15 @@ describe("Stage 10 Phase 3 — Campaign Validation & Compliance", () => {
     ).toEqual({
       eligible: true,
       suppressionReason: null,
+    });
+    expect(evaluateRecipientCompliance({ email: "unknown@example.com" }, ctx)).toEqual({
+      eligible: false,
+      suppressionReason: "EMAIL_UNSUBSCRIBED",
+    });
+    ctx.requireOptIn = false;
+    expect(evaluateRecipientCompliance({ email: "no-consent@example.com" }, ctx)).toEqual({
+      eligible: false,
+      suppressionReason: "EMAIL_UNSUBSCRIBED",
     });
   });
 

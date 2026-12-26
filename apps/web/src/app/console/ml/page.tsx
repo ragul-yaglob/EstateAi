@@ -4,6 +4,9 @@ import { hasPermission } from "@/server/security/rbac";
 import { PageHeader } from "@/components/layout/page-header";
 import { ErrorBanner } from "@/components/patterns/error-banner";
 import { MlWorkspace } from "@/app/console/ml/ml-workspace";
+import { cookies } from "next/headers";
+import { resolveSelectedTenant, TENANT_SELECTION_COOKIE } from "@/server/services/tenant-context.service";
+import { TenantSelector } from "@/components/tenant/tenant-selector";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +37,33 @@ export default async function MlIntelligencePage({
 
   const sp = await searchParams;
   const isSuperAdmin = ctx.role === "SUPER_ADMIN";
-  const targetCompanyId = isSuperAdmin ? (sp.companyId ?? ctx.companyId ?? "") : (ctx.companyId ?? "");
+  const cookieStore = await cookies();
+  const tenantContext = await resolveSelectedTenant(
+    ctx,
+    sp.companyId,
+    cookieStore.get(TENANT_SELECTION_COOKIE)?.value
+  );
+  const targetCompanyId = tenantContext.selectedCompanyId;
+  if (!targetCompanyId) {
+    return (
+      <div>
+        <PageHeader breadcrumb="Automation & Channels" title="ML Intelligence" />
+        {isSuperAdmin && (
+          <div className="mb-4 flex justify-end">
+            <TenantSelector
+              tenants={tenantContext.tenantOptions}
+              selectedCompanyId={null}
+              basePath="/console/ml"
+            />
+          </div>
+        )}
+        <ErrorBanner
+          title="Tenant Required"
+          message="Select a tenant to view ML monitoring and intelligence."
+        />
+      </div>
+    );
+  }
 
   return (
     <MlWorkspace

@@ -49,7 +49,7 @@ import type {
 
 interface NodePaletteSpec {
   type: WorkflowNodeType;
-  category: "Flow Control" | "CRM Actions" | "Channels (Simulated)";
+  category: "Flow Control" | "CRM Actions" | "Channels (Simulated)" | "Campaign Actions";
   title: string;
   subtitle: string;
   defaultConfig: Record<string, unknown>;
@@ -185,6 +185,27 @@ const NODE_PALETTE: NodePaletteSpec[] = [
       approvalExpiryHours: 24,
     },
   },
+  {
+    type: "CAMPAIGN_APPROVAL",
+    category: "Campaign Actions",
+    title: "Campaign Approval",
+    subtitle: "Pause for a Stage 7 WorkflowApproval decision",
+    defaultConfig: { approvalExpiryHours: 72 },
+  },
+  {
+    type: "CAMPAIGN_SCHEDULE",
+    category: "Campaign Actions",
+    title: "Schedule Campaign",
+    subtitle: "Wait until the campaign date using Stage 7",
+    defaultConfig: {},
+  },
+  {
+    type: "CAMPAIGN_EXECUTE_SIMULATED",
+    category: "Campaign Actions",
+    title: "Execute Campaign",
+    subtitle: "Recheck compliance and record simulated deliveries",
+    defaultConfig: { batchSize: 50 },
+  },
 ];
 
 const NODE_WIDTH = 224;
@@ -236,6 +257,27 @@ function getNodeVisualMeta(type: WorkflowNodeType) {
         headerBg: "bg-indigo-50 text-indigo-900",
         badge: "AI VOICE",
         icon: PhoneCall,
+      };
+    case "CAMPAIGN_APPROVAL":
+      return {
+        border: "border-amber-600",
+        headerBg: "bg-amber-50 text-amber-900",
+        badge: "CAMPAIGN APPROVAL",
+        icon: ShieldAlert,
+      };
+    case "CAMPAIGN_SCHEDULE":
+      return {
+        border: "border-blue-600",
+        headerBg: "bg-blue-50 text-blue-900",
+        badge: "CAMPAIGN SCHEDULE",
+        icon: Clock,
+      };
+    case "CAMPAIGN_EXECUTE_SIMULATED":
+      return {
+        border: "border-emerald-600",
+        headerBg: "bg-emerald-50 text-emerald-900",
+        badge: "SIMULATED CAMPAIGN",
+        icon: CheckCircle2,
       };
     case "CRM_RECOMMEND_PROPERTIES":
       return {
@@ -532,6 +574,7 @@ export function WorkflowDagCanvas({
     "Flow Control",
     "CRM Actions",
     "Channels (Simulated)",
+    "Campaign Actions",
   ];
 
   return (
@@ -1222,7 +1265,6 @@ export function WorkflowDagCanvas({
                     <option value="SITE_VISIT">SITE_VISIT</option>
                     <option value="NEGOTIATION">NEGOTIATION</option>
                     <option value="FOLLOW_UP">FOLLOW_UP</option>
-                    <option value="CONVERTED">CONVERTED</option>
                     <option value="LOST">LOST</option>
                   </Select>
                 </FormField>
@@ -1502,24 +1544,27 @@ export function WorkflowDagCanvas({
                 </FormField>
               )}
 
-              {/* Approval Gate & Expiration Settings for Communication Nodes */}
+              {/* Approval Gate & Expiration Settings */}
               {(selectedNode.type.startsWith("WHATSAPP_") ||
                 selectedNode.type.startsWith("EMAIL_") ||
-                selectedNode.type === "VOICE_START_OUTBOUND_CALL") && (
+                selectedNode.type === "VOICE_START_OUTBOUND_CALL" ||
+                selectedNode.type === "CAMPAIGN_APPROVAL") && (
                 <div className="space-y-2.5 rounded border border-slate-200 bg-slate-50 p-2.5">
-                  <label className="flex items-center gap-2 text-xs font-medium text-slate-800">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(selectedNode.config.requireHumanApproval)}
-                      onChange={(e) =>
-                        updateNode(selectedNode.id, (n) => ({
-                          ...n,
-                          config: { ...n.config, requireHumanApproval: e.target.checked },
-                        }))
-                      }
-                    />
-                    Require Human Approval Gate
-                  </label>
+                  {selectedNode.type !== "CAMPAIGN_APPROVAL" && (
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedNode.config.requireHumanApproval)}
+                        onChange={(e) =>
+                          updateNode(selectedNode.id, (n) => ({
+                            ...n,
+                            config: { ...n.config, requireHumanApproval: e.target.checked },
+                          }))
+                        }
+                      />
+                      Require Human Approval Gate
+                    </label>
+                  )}
                   <FormField
                     label="Approval Expiration (Hours, 1..336)"
                     htmlFor="approval-expiry-hrs"
@@ -1529,13 +1574,18 @@ export function WorkflowDagCanvas({
                       type="number"
                       min={1}
                       max={336}
-                      value={Number(selectedNode.config.approvalExpiryHours ?? 24)}
+                      value={Number(
+                        selectedNode.config.approvalExpiryHours ??
+                          (selectedNode.type === "CAMPAIGN_APPROVAL" ? 72 : 24)
+                      )}
                       onChange={(e) =>
                         updateNode(selectedNode.id, (n) => ({
                           ...n,
                           config: {
                             ...n.config,
-                            approvalExpiryHours: Number(e.target.value || 24),
+                            approvalExpiryHours: Number(
+                              e.target.value || (selectedNode.type === "CAMPAIGN_APPROVAL" ? 72 : 24)
+                            ),
                           },
                         }))
                       }
@@ -1544,8 +1594,9 @@ export function WorkflowDagCanvas({
                   <p className="flex items-start gap-1.5 text-[10px] text-slate-600">
                     <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0 text-amber-600" />
                     <span>
-                      SIMULATED provider only. Consent, opt-out, DND, hours, and suppression are
-                      revalidated at execution time.
+                      {selectedNode.type === "CAMPAIGN_APPROVAL"
+                        ? "Approval decisions are stored in Stage 7 WorkflowApproval."
+                        : "SIMULATED provider only. Consent, opt-out, DND, hours, and suppression are revalidated at execution time."}
                     </span>
                   </p>
                 </div>

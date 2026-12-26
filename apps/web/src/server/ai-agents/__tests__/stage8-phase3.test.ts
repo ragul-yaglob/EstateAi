@@ -14,6 +14,8 @@ const {
   mockConversationUpdateMany,
   mockConversationFindFirst,
   mockToolCallCreate,
+  mockToolCallUpdate,
+  mockCreateAiToolWorkflowApproval,
   mockAuditCreate,
   mockQueryRaw,
   mockDocFindUnique,
@@ -44,6 +46,8 @@ const {
   mockConversationUpdateMany: vi.fn(),
   mockConversationFindFirst: vi.fn(),
   mockToolCallCreate: vi.fn(),
+  mockToolCallUpdate: vi.fn(),
+  mockCreateAiToolWorkflowApproval: vi.fn(),
   mockAuditCreate: vi.fn(),
   mockQueryRaw: vi.fn(),
   mockDocFindUnique: vi.fn(),
@@ -64,6 +68,10 @@ const {
   mockAgentRunUpdate: vi.fn(),
   mockAgentRunCount: vi.fn(),
   mockEmailSuppressionFindUnique: vi.fn(),
+}));
+
+vi.mock("@/server/ai-agents/approval", () => ({
+  createAiToolWorkflowApproval: mockCreateAiToolWorkflowApproval,
 }));
 
 vi.mock("@/server/db/prisma", async () => {
@@ -88,7 +96,7 @@ vi.mock("@/server/db/prisma", async () => {
       findFirst: mockConversationFindFirst,
     },
     emailSuppression: { findUnique: mockEmailSuppressionFindUnique },
-    aiAgentToolCall: { create: mockToolCallCreate },
+    aiAgentToolCall: { create: mockToolCallCreate, update: mockToolCallUpdate },
     aiKnowledgeDocument: {
       findUnique: mockDocFindUnique,
       create: mockDocCreate,
@@ -182,6 +190,8 @@ describe("Stage 8 Phase 3 — Tool Executor, FTS RAG, RBAC & Workflow AI Nodes",
   beforeEach(() => {
     vi.clearAllMocks();
     mockToolCallCreate.mockImplementation(async ({ data }) => ({ id: "tool-call-1", ...data }));
+    mockToolCallUpdate.mockResolvedValue({});
+    mockCreateAiToolWorkflowApproval.mockResolvedValue({ id: "workflow-approval-1" });
     mockAuditCreate.mockResolvedValue({ id: "audit-1" });
     mockInterestUpsert.mockResolvedValue({ id: "int-1" });
     mockLeadActivityCreate.mockResolvedValue({ id: "act-1" });
@@ -274,6 +284,70 @@ describe("Stage 8 Phase 3 — Tool Executor, FTS RAG, RBAC & Workflow AI Nodes",
     expect(mockLeadUpdate).not.toHaveBeenCalled();
   });
 
+  it("queues CRM writes by default and honors proposal-level approval requests", async () => {
+    mockLeadFindFirst
+      .mockResolvedValueOnce({
+        id: LEAD_A,
+        fullName: "Karthik",
+        status: "NEW",
+        assignedToUserId: USER_REP,
+        whatsappOptIn: true,
+        emailOptIn: true,
+        voiceOptIn: false,
+      })
+      .mockResolvedValueOnce({
+        id: LEAD_A,
+        fullName: "Karthik",
+        status: "NEW",
+        assignedToUserId: USER_REP,
+        whatsappOptIn: true,
+        emailOptIn: true,
+        voiceOptIn: false,
+      });
+
+    const defaultPolicyResult = await executeValidatedToolProposal({
+      tx: prisma as unknown as never,
+      ctx: adminCtx,
+      companyId: COMPANY_A,
+      agentRunId: RUN_ID,
+      agentType: "LEAD_QUALIFICATION",
+      scopedLeadId: LEAD_A,
+      proposal: {
+        tool_name: "update_lead_requirements",
+        arguments: { lead_id: LEAD_A, updates: { preferredBhk: 3 } },
+        requires_approval: false,
+        reason: "qualification",
+      },
+    });
+
+    const proposalApprovalResult = await executeValidatedToolProposal({
+      tx: prisma as unknown as never,
+      ctx: adminCtx,
+      companyId: COMPANY_A,
+      agentRunId: RUN_ID,
+      agentType: "LEAD_QUALIFICATION",
+      scopedLeadId: LEAD_A,
+      proposal: {
+        tool_name: "update_lead_requirements",
+        arguments: { lead_id: LEAD_A, updates: { preferredBhk: 2 } },
+        requires_approval: true,
+        reason: "requires approval",
+      },
+      requireApprovalForWrites: false,
+    });
+
+    expect(defaultPolicyResult.outcome).toBe("QUEUED_APPROVAL");
+    expect(proposalApprovalResult.outcome).toBe("QUEUED_APPROVAL");
+    expect(defaultPolicyResult.result).toMatchObject({
+      queuedSuggestion: true,
+      proposedChanges: { preferredBhk: 3 },
+      workflowApprovalId: "workflow-approval-1",
+    });
+    expect(mockCreateAiToolWorkflowApproval).toHaveBeenCalledTimes(2);
+    expect(mockLeadUpdate).not.toHaveBeenCalled();
+    expect(mockLeadActivityCreate).not.toHaveBeenCalled();
+  });
+
   it("rejects SOLD/unavailable properties and accepts AVAILABLE tenant inventory", async () => {
     mockLeadFindFirst.mockResolvedValue({
       id: LEAD_A,
@@ -299,6 +373,7 @@ describe("Stage 8 Phase 3 — Tool Executor, FTS RAG, RBAC & Workflow AI Nodes",
         requires_approval: false,
         reason: "sold property",
       },
+      requireApprovalForWrites: false,
     });
     expect(soldRes.outcome).toBe("REJECTED");
     expect(mockInterestUpsert).not.toHaveBeenCalled();
@@ -323,9 +398,48 @@ describe("Stage 8 Phase 3 — Tool Executor, FTS RAG, RBAC & Workflow AI Nodes",
         requires_approval: false,
         reason: "match",
       },
+      requireApprovalForWrites: false,
     });
     expect(availRes.outcome).toBe("EXECUTED");
     expect(mockInterestUpsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not link properties while tenant write approval is enabled", async () => {
+    mockLeadFindFirst.mockResolvedValueOnce({
+      id: LEAD_A,
+      fullName: "Karthik",
+      status: "NEW",
+      assignedToUserId: USER_REP,
+      whatsappOptIn: true,
+      emailOptIn: true,
+      voiceOptIn: false,
+    });
+    mockPropertyFindFirst.mockResolvedValueOnce({
+      id: PROP_AVAIL,
+      title: "Marina Heights 3BHK",
+      location: "Adyar",
+      price: 12500000,
+      status: "AVAILABLE",
+    });
+
+    const res = await executeValidatedToolProposal({
+      tx: prisma as unknown as never,
+      ctx: repCtx,
+      companyId: COMPANY_A,
+      agentRunId: RUN_ID,
+      agentType: "PROPERTY_RECOMMENDATION",
+      scopedLeadId: LEAD_A,
+      proposal: {
+        tool_name: "link_property_interest",
+        arguments: { lead_id: LEAD_A, property_id: PROP_AVAIL },
+        requires_approval: false,
+        reason: "match",
+      },
+    });
+
+    expect(res.outcome).toBe("QUEUED_APPROVAL");
+    expect(res.result).toMatchObject({ queuedSuggestion: true, propertyId: PROP_AVAIL });
+    expect(mockInterestUpsert).not.toHaveBeenCalled();
   });
 
   it("blocks opted-out channel drafts via compliance and queues compliant drafts for approval", async () => {

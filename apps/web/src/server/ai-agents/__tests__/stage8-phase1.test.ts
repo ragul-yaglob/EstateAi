@@ -139,6 +139,8 @@ describe("Stage 8 Phase 1 — RBAC Permission Matrix & SALES_REP Scope", () => {
     expect(assertCanManageAiAgents(adminCtx)).toBe(baseCtx.companyId);
     expect(assertCanManageAiAgents(superCtx, baseCtx.companyId)).toBe(baseCtx.companyId);
     expect(assertCanQueryManagerInsights(managerCtx)).toBe(baseCtx.companyId);
+    expect(() => assertCanQueryManagerInsights(superCtx)).toThrowError(AuthorizationError);
+    expect(assertCanQueryManagerInsights(superCtx, baseCtx.companyId)).toBe(baseCtx.companyId);
     expect(assertCanManageAiAgents(ownerCtx)).toBe(baseCtx.companyId);
   });
 

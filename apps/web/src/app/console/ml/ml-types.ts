@@ -40,6 +40,8 @@ export interface MlMonitoringPayload {
     last30dFallbackRate: number | null;
     highDropOffCount30d: number;
     meanMlProbability30d: number | null;
+    analysisSampleCount: number;
+    analysisSampleLimit: number;
     distribution: Array<{ bucket: string; count: number }>;
   };
   engineComparison: {
@@ -51,6 +53,8 @@ export interface MlMonitoringPayload {
   snapshots: {
     labeledCount: number;
     recent30dCount: number;
+    labeledSampleCount: number;
+    recent30dSampleCount: number;
   };
   driftIndicators: Array<{
     featureName: string;

@@ -10,6 +10,7 @@ import { writeAuditLog } from "@/server/services/audit.service";
 import { revalidateChannelCompliance } from "@/server/services/workflow-engine.service";
 import { buildSanitizedAiAuditMetadata, redactPii, redactPiiObject } from "@/server/ai-agents/pii";
 import { assertCanAssistLead } from "@/server/ai-agents/security";
+import { createAiToolWorkflowApproval } from "@/server/ai-agents/approval";
 import { searchHybridProperties } from "@/server/ml/hybrid-search";
 import {
   AI_TOOL_ALLOWLIST,
@@ -101,21 +102,41 @@ export async function executeValidatedToolProposal(params: {
     resultObj: Record<string, unknown>,
     workflowApprovalId?: string | null
   ): Promise<ExecutedToolResult> => {
+    const argumentsJson = redactPiiObject(proposal.arguments ?? {}) as Prisma.InputJsonValue;
     const row = await tx.aiAgentToolCall.create({
       data: {
         companyId,
         agentRunId,
         toolName: proposal.tool_name.slice(0, 120),
-        argumentsJson: redactPiiObject(proposal.arguments ?? {}),
+        argumentsJson,
         permissionChecked,
         requiresApproval,
         workflowApprovalId: workflowApprovalId ?? null,
         outcome,
-        resultJson: redactPiiObject(resultObj),
+        resultJson: redactPiiObject(resultObj) as Prisma.InputJsonValue,
         expiresAt,
       },
       select: { id: true },
     });
+
+    let resultSnapshot = resultObj;
+    if (outcome === "QUEUED_APPROVAL" && requiresApproval) {
+      const leadId = typeof proposal.arguments?.lead_id === "string" ? proposal.arguments.lead_id : null;
+      const approval = await createAiToolWorkflowApproval(tx, {
+        companyId,
+        toolCallId: row.id,
+        agentRunId,
+        actorUserId: persistedActorUserId,
+        leadId,
+        toolName: proposal.tool_name,
+        argumentsJson,
+      });
+      resultSnapshot = { ...resultObj, workflowApprovalId: approval.id };
+      await tx.aiAgentToolCall.update({
+        where: { id: row.id },
+        data: { resultJson: redactPiiObject(resultSnapshot) as Prisma.InputJsonValue },
+      });
+    }
 
     await writeAuditLog(
       {
@@ -135,6 +156,9 @@ export async function executeValidatedToolProposal(params: {
           leadId: params.scopedLeadId ?? null,
           outcome: `${proposal.tool_name}:${outcome}`,
           approvalQueued: outcome === "QUEUED_APPROVAL",
+          ...(resultSnapshot.workflowApprovalId
+            ? { workflowApprovalId: resultSnapshot.workflowApprovalId }
+            : {}),
         }),
         ipAddress: params.ipAddress,
       },
@@ -147,8 +171,20 @@ export async function executeValidatedToolProposal(params: {
       outcome,
       requiresApproval,
       permissionChecked,
-      result: redactPiiObject(resultObj) as Record<string, unknown>,
+      result: redactPiiObject(resultSnapshot) as Record<string, unknown>,
     };
+  };
+
+  const queueWriteIfRequired = async (
+    resultObj: Record<string, unknown>
+  ): Promise<ExecutedToolResult | null> => {
+    if ((params.requireApprovalForWrites ?? true) || proposal.requires_approval) {
+      return persistToolRecord("QUEUED_APPROVAL", true, {
+        queuedSuggestion: true,
+        ...resultObj,
+      });
+    }
+    return null;
   };
 
   if (!hasPermission(ctx.role, "ai_agents:assist")) {
@@ -212,6 +248,9 @@ export async function executeValidatedToolProposal(params: {
       return persistToolRecord("EXECUTED", false, { updatedFields: [] });
     }
 
+    const queued = await queueWriteIfRequired({ proposedChanges: updates });
+    if (queued) return queued;
+
     await tx.lead.update({
       where: { id: lead_id },
       data: {
@@ -263,6 +302,13 @@ export async function executeValidatedToolProposal(params: {
         error: "Property is unavailable (SOLD/RESERVED/INACTIVE) or outside company tenant scope.",
       });
     }
+
+    const queued = await queueWriteIfRequired({
+      propertyId: property.id,
+      propertyTitle: property.title,
+      notes: notes ? redactPii(notes, 280) : null,
+    });
+    if (queued) return queued;
 
     await tx.leadPropertyInterest.upsert({
       where: { leadId_propertyId: { leadId: lead_id, propertyId: property.id } },
@@ -397,7 +443,6 @@ export async function executeValidatedToolProposal(params: {
 
     if (mustQueue) {
       return persistToolRecord("QUEUED_APPROVAL", true, {
-        queuedSuggestion: true,
         channel: data.channel,
         delayHours: data.delay_hours,
         priority: data.priority,
@@ -497,6 +542,9 @@ export async function executeValidatedToolProposal(params: {
     const { lead_id, reason } = parsed.data;
     const cleanReason = redactPii(reason ?? "Human sales advisor handover requested.", 260);
 
+    const queued = await queueWriteIfRequired({ handoverReason: cleanReason });
+    if (queued) return queued;
+
     await tx.leadActivity.create({
       data: {
         companyId,
@@ -534,6 +582,19 @@ export async function executeValidatedToolProposal(params: {
       });
     }
     const d = parsed.data;
+    const queued = await queueWriteIfRequired({
+      proposedScore: {
+        scoringEngine: d.scoring_engine,
+        totalScore: d.total_score,
+        fitScore: d.fit_score,
+        engagementScore: d.engagement_score,
+        intentScore: d.intent_score,
+        temperature: d.temperature,
+        factors: d.factors,
+      },
+    });
+    if (queued) return queued;
+
     const row = await tx.aiLeadScore.create({
       data: {
         companyId,
@@ -564,6 +625,15 @@ export async function executeValidatedToolProposal(params: {
       error: "Invalid record_crm_activity arguments.",
     });
   }
+  const queued = await queueWriteIfRequired({
+    proposedActivity: {
+      activityType: parsedAct.data.activity_type,
+      summary: redactPii(parsedAct.data.summary, 300),
+      metadata: redactPiiObject(parsedAct.data.metadata ?? {}),
+    },
+  });
+  if (queued) return queued;
+
   const act = await tx.leadActivity.create({
     data: {
       companyId,

@@ -39,6 +39,7 @@ export default async function VoicePage({
 
   const { data: pageCtx } = resolved;
   const scopedCompanyParam = pageCtx.isSuperAdmin ? pageCtx.companyId : undefined;
+  const canManageIntegrations = hasPermission(pageCtx.ctx.role, "integrations:manage");
 
   const [
     dashboard,
@@ -56,7 +57,20 @@ export default async function VoicePage({
       voiceCallsQuerySchema.parse({ companyId: scopedCompanyParam, page: 1, pageSize: 25 })
     ),
     getVoiceAgentSettings(pageCtx.ctx, scopedCompanyParam),
-    getVoiceProviderConfig(pageCtx.ctx, scopedCompanyParam),
+    canManageIntegrations
+      ? getVoiceProviderConfig(pageCtx.ctx, scopedCompanyParam)
+      : Promise.resolve({
+          configured: false,
+          status: "DISCONNECTED",
+          provider: "SIMULATED",
+          mode: "SIMULATED",
+          callerIdNumber: null,
+          apiEndpoint: null,
+          hasApiKey: false,
+          hasWebhookSecret: false,
+          externalProvidersDisabled: true,
+          lastSyncedAt: null,
+        }),
     listVoiceOptOuts(pageCtx.ctx, scopedCompanyParam),
     listVoiceEligibleLeads(pageCtx.ctx, scopedCompanyParam),
     getPlatformVoiceControl(),

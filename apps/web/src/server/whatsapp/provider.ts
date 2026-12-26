@@ -190,12 +190,13 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProviderAdapter {
 }
 
 export function createWhatsAppProvider(integration: {
+  status: string;
   phoneNumberId: string | null;
   credentialsEnc: string | null;
   configJson: unknown;
 } | null): WhatsAppProviderAdapter {
   const cfg = (integration?.configJson ?? {}) as { mode?: string };
-  if (cfg.mode === "CLOUD_API" && integration?.phoneNumberId) {
+  if (integration?.status === "CONNECTED" && cfg.mode === "CLOUD_API" && integration.phoneNumberId) {
     const creds = parseIntegrationCredentials(integration.credentialsEnc);
     if (creds.accessToken) {
       return new MetaCloudWhatsAppProvider({

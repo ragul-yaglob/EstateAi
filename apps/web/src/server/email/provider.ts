@@ -435,6 +435,8 @@ export function createEmailProvider(
   const cfg = (integration.configJson ?? {}) as EmailConfigJson;
   const creds = parseEmailCredentials(integration.credentialsEnc);
 
+  if (integration.status !== "CONNECTED") return new SimulatedEmailProvider();
+
   if (cfg.mode === "SMTP" && cfg.smtpHost && cfg.smtpPort) {
     return new SmtpEmailProvider({
       host: cfg.smtpHost,

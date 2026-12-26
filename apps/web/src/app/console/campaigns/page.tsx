@@ -5,6 +5,9 @@ import { runInTenantTransaction } from "@/server/db/prisma";
 import { PageHeader } from "@/components/layout/page-header";
 import { ErrorBanner } from "@/components/patterns/error-banner";
 import { CampaignsWorkspace } from "@/app/console/campaigns/campaigns-workspace";
+import { cookies } from "next/headers";
+import { resolveSelectedTenant, TENANT_SELECTION_COOKIE } from "@/server/services/tenant-context.service";
+import { TenantSelector } from "@/components/tenant/tenant-selector";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +35,30 @@ export default async function CampaignsPage({
 
   const sp = await searchParams;
   const isSuperAdmin = ctx.role === "SUPER_ADMIN";
-  const companyId = isSuperAdmin ? (sp.companyId ?? ctx.companyId ?? "") : (ctx.companyId ?? "");
+  const cookieStore = await cookies();
+  const tenantContext = await resolveSelectedTenant(
+    ctx,
+    sp.companyId,
+    cookieStore.get(TENANT_SELECTION_COOKIE)?.value
+  );
+  const companyId = tenantContext.selectedCompanyId;
+  if (!companyId) {
+    return (
+      <div>
+        <PageHeader breadcrumb="Automation & Channels" title="Campaigns" />
+        {ctx.role === "SUPER_ADMIN" && (
+          <div className="mb-4 flex justify-end">
+            <TenantSelector
+              tenants={tenantContext.tenantOptions}
+              selectedCompanyId={null}
+              basePath="/console/campaigns"
+            />
+          </div>
+        )}
+        <ErrorBanner title="Tenant Required" message="Select a tenant to view and manage campaigns." />
+      </div>
+    );
+  }
 
   const company = await runInTenantTransaction(companyId, isSuperAdmin, async (tx) => {
     return tx.company.findUnique({

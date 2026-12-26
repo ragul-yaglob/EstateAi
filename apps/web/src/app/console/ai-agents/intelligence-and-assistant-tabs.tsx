@@ -359,17 +359,22 @@ export function ManagerAssistantTab({
   const [question, setQuestion] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [history, setHistory] = React.useState<AssistantTranscriptEntry[]>([]);
+  const pendingRequest = React.useRef<{ question: string; key: string } | null>(null);
 
   async function submitQuestion(e: React.FormEvent, presetQuestion?: string) {
     e.preventDefault();
     const q = (presetQuestion ?? question).trim();
     if (!q || !canQueryInsights) return;
+    if (pendingRequest.current?.question !== q) {
+      pendingRequest.current = { question: q, key: `manager:${crypto.randomUUID()}` };
+    }
+    const idempotencyKey = pendingRequest.current.key;
 
     setBusy(true);
     try {
       const res = await fetch("/api/v1/ai-agents/assistant/query", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
         body: JSON.stringify({
           ...(isSuperAdmin ? { companyId } : {}),
           question: q,
@@ -377,6 +382,7 @@ export function ManagerAssistantTab({
       });
       const payload = await res.json();
       if (!res.ok || !payload.ok) {
+        pendingRequest.current = null;
         onError(payload?.error?.message ?? "Manager Assistant query failed.");
         return;
       }
@@ -396,6 +402,7 @@ export function ManagerAssistantTab({
         },
         ...prev,
       ]);
+      pendingRequest.current = null;
       if (!presetQuestion) setQuestion("");
     } catch {
       onError("Network error contacting Manager Assistant.");

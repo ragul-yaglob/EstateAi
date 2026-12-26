@@ -95,7 +95,10 @@ export function MlWorkspace({
   const [bfTag, setBfTag] = React.useState("2026-12-v1");
   const [bfBatch, setBfBatch] = React.useState("25");
 
-  const qs = isSuperAdmin ? `?companyId=${encodeURIComponent(companyId)}` : "";
+  const qs =
+    isSuperAdmin && companyId
+      ? `?companyId=${encodeURIComponent(companyId)}`
+      : "";
 
   const loadTabData = React.useCallback(
     async (tab: MlTabKey) => {
@@ -841,6 +844,9 @@ export function MlWorkspace({
                   <PanelTitle>Prediction Distribution (30d)</PanelTitle>
                 </PanelHeader>
                 <PanelBody className="space-y-2.5">
+                  <p className="text-[11px] text-slate-500">
+                    Distribution and engine comparisons use up to {monitoring.predictions.analysisSampleLimit.toLocaleString()} recent prediction rows. Window totals and fallback rates are exact.
+                  </p>
                   {monitoring.predictions.distribution.map((b) => (
                     <div key={b.bucket} className="space-y-1">
                       <div className="flex justify-between text-[11px] text-slate-600">

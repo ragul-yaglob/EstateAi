@@ -110,6 +110,7 @@ import {
   buildFeatureSnapshotPayload,
   extractLeakageSafeLeadFeatures,
   FEATURE_SCHEMA_VERSION,
+  isFeatureSnapshotFreshForLead,
   persistLeadFeatureSnapshot,
   resolveMlRetentionExpiry,
 } from "@/server/ml/features";
@@ -138,6 +139,15 @@ beforeEach(() => {
 });
 
 describe("Stage 9 Phase 1 — Leakage-Safe Feature Snapshot Foundation", () => {
+  it("marks predictions stale when their source lead changes after the feature cutoff", () => {
+    const leadUpdatedAt = new Date("2026-12-24T10:00:00.000Z");
+    expect(
+      isFeatureSnapshotFreshForLead(new Date("2026-12-24T09:59:59.999Z"), leadUpdatedAt)
+    ).toBe(false);
+    expect(isFeatureSnapshotFreshForLead(leadUpdatedAt, leadUpdatedAt)).toBe(true);
+    expect(isFeatureSnapshotFreshForLead(null, leadUpdatedAt)).toBe(false);
+  });
+
   it("returns null when a lead belongs to another company or was created after cutoffAt", async () => {
     const cutoff = new Date("2026-12-10T10:00:00Z");
     mockLeadFindFirst.mockResolvedValueOnce({
@@ -435,7 +445,10 @@ describe("Stage 9 Phase 1 — Model Registry Thresholds & Artifact Integrity Rul
           holdoutNegativeCount: 1,
         },
       })
-    ).rejects.toThrowError(/INVALID_ARTIFACT_PATH/);
+    ).rejects.toMatchObject({
+      code: "INVALID_ARTIFACT_PATH",
+      statusCode: 422,
+    });
 
     mockModelFindFirst.mockResolvedValueOnce({ versionNumber: 2 });
     mockModelCreate.mockResolvedValueOnce({ id: "mv-3", versionNumber: 3, isActive: false });

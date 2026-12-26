@@ -4,6 +4,7 @@ import type {
   AiPredictionCalibration,
   Prisma,
 } from "@prisma/client";
+import { ServiceError } from "@/server/http/api-response";
 import { writeAuditLog } from "@/server/services/audit.service";
 
 export const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
@@ -170,8 +171,8 @@ export function evaluateModelPromotionEligibility(
 }
 
 /**
- * Registers model metadata + authoritative DB checksum inside `ai_model_versions`
- * (always non-active in Phase 1; training & promotion remain disabled until Phase 2/3).
+ * Registers model metadata and training evidence inside `ai_model_versions`.
+ * Candidates remain inactive until artifact verification and explicit promotion.
  */
 export async function registerModelVersionMetadata(
   tx: Prisma.TransactionClient,
@@ -191,10 +192,18 @@ export async function registerModelVersionMetadata(
   const modelName = input.modelName ?? "lead_conversion";
 
   if (input.artifactPath && !validateSafeArtifactStoragePath(input.artifactPath)) {
-    throw new Error("INVALID_ARTIFACT_PATH: Model artifact path must be normalized and relative.");
+    throw new ServiceError(
+      "INVALID_ARTIFACT_PATH",
+      "INVALID_ARTIFACT_PATH: Model artifact path must be normalized and relative.",
+      422
+    );
   }
   if (input.artifactSha256 && !SHA256_HEX_REGEX.test(input.artifactSha256)) {
-    throw new Error("INVALID_ARTIFACT_SHA256: Artifact SHA-256 digest must be 64 lowercase hex characters.");
+    throw new ServiceError(
+      "INVALID_ARTIFACT_SHA256",
+      "INVALID_ARTIFACT_SHA256: Artifact SHA-256 digest must be 64 lowercase hex characters.",
+      422
+    );
   }
 
   const latest = await tx.aiModelVersion.findFirst({
@@ -320,10 +329,18 @@ export async function registerPythonTrainedModelCandidate(
   const t = input.trainResult;
 
   if (t.artifact_key && !validateSafeArtifactStoragePath(t.artifact_key)) {
-    throw new Error("INVALID_ARTIFACT_PATH: Model artifact path must be normalized and relative.");
+    throw new ServiceError(
+      "INVALID_ARTIFACT_PATH",
+      "INVALID_ARTIFACT_PATH: Model artifact path must be normalized and relative.",
+      422
+    );
   }
   if (t.artifact_sha256 && !SHA256_HEX_REGEX.test(t.artifact_sha256)) {
-    throw new Error("INVALID_ARTIFACT_SHA256: Artifact SHA-256 digest must be 64 lowercase hex characters.");
+    throw new ServiceError(
+      "INVALID_ARTIFACT_SHA256",
+      "INVALID_ARTIFACT_SHA256: Artifact SHA-256 digest must be 64 lowercase hex characters.",
+      422
+    );
   }
 
   const latest = await tx.aiModelVersion.findFirst({
@@ -411,13 +428,21 @@ export async function activateValidatedModelVersion(
     where: { id: input.modelVersionId, companyId: input.companyId },
   });
   if (!candidate) {
-    throw new Error("MODEL_VERSION_NOT_FOUND");
+    throw new ServiceError("MODEL_VERSION_NOT_FOUND", "Model version not found.", 404);
   }
   if (candidate.calibrationTier !== "VALIDATED" || candidate.status !== "CANDIDATE") {
-    throw new Error("MODEL_NOT_ELIGIBLE_FOR_PROMOTION");
+    throw new ServiceError(
+      "MODEL_NOT_ELIGIBLE_FOR_PROMOTION",
+      "Model version is no longer eligible for promotion.",
+      409
+    );
   }
   if (!candidate.artifactPath || !candidate.artifactSha256) {
-    throw new Error("MODEL_ARTIFACT_INTEGRITY_MISSING");
+    throw new ServiceError(
+      "MODEL_ARTIFACT_INTEGRITY_MISSING",
+      "Model artifact integrity metadata is missing.",
+      422
+    );
   }
 
   const now = new Date();
@@ -478,10 +503,14 @@ export async function rollbackValidatedModelVersion(
     where: { id: input.targetModelVersionId, companyId: input.companyId },
   });
   if (!target) {
-    throw new Error("TARGET_MODEL_NOT_FOUND");
+    throw new ServiceError("TARGET_MODEL_NOT_FOUND", "Rollback model version not found.", 404);
   }
   if (target.calibrationTier !== "VALIDATED" || !target.artifactPath || !target.artifactSha256) {
-    throw new Error("TARGET_MODEL_NOT_VALIDATED");
+    throw new ServiceError(
+      "TARGET_MODEL_NOT_VALIDATED",
+      "Rollback model version is not validated or has incomplete integrity metadata.",
+      422
+    );
   }
 
   const now = new Date();

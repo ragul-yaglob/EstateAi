@@ -127,6 +127,21 @@ export interface DashboardPayload {
       enquiryCount: number;
     }>;
   };
+  operationsSummary: {
+    appointments: {
+      scheduled: number;
+      confirmed: number;
+      completed: number;
+      cancelledOrNoShow: number;
+      upcomingSiteVisits: number;
+    };
+    automation: {
+      activeWorkflows: number;
+      pendingApprovals: number;
+      totalCampaigns: number;
+      completedCampaigns: number;
+    } | null;
+  };
 }
 
 function enumerateIsoDays(start: Date, end: Date): string[] {
@@ -164,6 +179,19 @@ export async function getDashboardMetrics(
     const followUpAssigneeFilterSql = scopedUserId
       ? Prisma.sql`AND f.assigned_to_user_id = ${scopedUserId}::uuid`
       : Prisma.empty;
+    const communicationAssigneeFilterSql = scopedUserId
+      ? Prisma.sql`AND l.assigned_to_user_id = ${scopedUserId}::uuid`
+      : Prisma.empty;
+    const automationAssigneeFilterSql = scopedUserId
+      ? Prisma.sql`AND ae.aggregate_type = 'lead' AND EXISTS (
+          SELECT 1
+          FROM leads scoped_lead
+          WHERE scoped_lead.company_id = ${companyId}::uuid
+            AND scoped_lead.id::text = ae.aggregate_id
+            AND scoped_lead.assigned_to_user_id = ${scopedUserId}::uuid
+            AND scoped_lead.archived_at IS NULL
+        )`
+      : Prisma.empty;
 
     const [
       leadAggRows,
@@ -184,6 +212,8 @@ export async function getDashboardMetrics(
       recentActivityRows,
       recentActivityCountRows,
       waConvAggRows,
+      appointmentAggRows,
+      automationAggRows,
     ] = await Promise.all([
       // 1. Lead Executive & Qualification Counts in Range
       tx.$queryRaw<
@@ -217,6 +247,9 @@ export async function getDashboardMetrics(
           companyId,
           archivedAt: null,
           createdAt: { lte: range.end },
+          ...(scopedUserId
+            ? { leads: { some: { assignedToUserId: scopedUserId } } }
+            : {}),
         },
       }),
 
@@ -326,9 +359,13 @@ export async function getDashboardMetrics(
           COUNT(*) FILTER (WHERE c.clicked_at IS NOT NULL OR c.status = 'CLICKED')::int AS click_count,
           COUNT(DISTINCT c.lead_id) FILTER (WHERE c.lead_id IS NOT NULL)::int AS active_conversations
         FROM communication_logs c
+        LEFT JOIN leads l
+          ON l.id = c.lead_id
+          AND l.company_id = c.company_id
         WHERE c.company_id = ${companyId}::uuid
           AND c.created_at >= ${range.start}
           AND c.created_at <= ${range.end}
+          ${assigneeFilterSql}
         GROUP BY c.channel
       `,
 
@@ -494,6 +531,7 @@ export async function getDashboardMetrics(
             l.created_at AS ts
           FROM leads l
           WHERE l.company_id = ${companyId}::uuid
+            AND l.archived_at IS NULL
             AND l.created_at >= ${range.start}
             AND l.created_at <= ${range.end}
             ${assigneeFilterSql}
@@ -513,6 +551,7 @@ export async function getDashboardMetrics(
             AND c.direction = 'INBOUND'
             AND c.created_at >= ${range.start}
             AND c.created_at <= ${range.end}
+            ${communicationAssigneeFilterSql}
 
           UNION ALL
 
@@ -527,6 +566,7 @@ export async function getDashboardMetrics(
           WHERE ae.company_id = ${companyId}::uuid
             AND ae.created_at >= ${range.start}
             AND ae.created_at <= ${range.end}
+            ${automationAssigneeFilterSql}
         ) activity_union
         ORDER BY ts DESC
         LIMIT ${query.activityPageSize}
@@ -537,8 +577,8 @@ export async function getDashboardMetrics(
       tx.$queryRaw<Array<{ total: number }>>`
         SELECT (
           (SELECT COUNT(*)::int FROM leads l WHERE l.company_id = ${companyId}::uuid AND l.archived_at IS NULL AND l.created_at >= ${range.start} AND l.created_at <= ${range.end} ${assigneeFilterSql}) +
-          (SELECT COUNT(*)::int FROM communication_logs c WHERE c.company_id = ${companyId}::uuid AND c.direction = 'INBOUND' AND c.created_at >= ${range.start} AND c.created_at <= ${range.end}) +
-          (SELECT COUNT(*)::int FROM automation_events ae WHERE ae.company_id = ${companyId}::uuid AND ae.created_at >= ${range.start} AND ae.created_at <= ${range.end})
+          (SELECT COUNT(*)::int FROM communication_logs c LEFT JOIN leads l ON l.id = c.lead_id WHERE c.company_id = ${companyId}::uuid AND c.direction = 'INBOUND' AND c.created_at >= ${range.start} AND c.created_at <= ${range.end} ${communicationAssigneeFilterSql}) +
+          (SELECT COUNT(*)::int FROM automation_events ae WHERE ae.company_id = ${companyId}::uuid AND ae.created_at >= ${range.start} AND ae.created_at <= ${range.end} ${automationAssigneeFilterSql})
         )::int AS total
       `,
 
@@ -570,6 +610,47 @@ export async function getDashboardMetrics(
           ${scopedUserId ? Prisma.sql`AND conv.assigned_to_user_id = ${scopedUserId}::uuid` : Prisma.empty}
         GROUP BY conv.channel
       `,
+      tx.$queryRaw<
+        Array<{
+          scheduled_count: number;
+          confirmed_count: number;
+          completed_count: number;
+          cancelled_no_show_count: number;
+          upcoming_site_visits: number;
+        }>
+      >`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'SCHEDULED')::int AS scheduled_count,
+          COUNT(*) FILTER (WHERE status = 'CONFIRMED')::int AS confirmed_count,
+          COUNT(*) FILTER (WHERE status = 'COMPLETED')::int AS completed_count,
+          COUNT(*) FILTER (WHERE status IN ('CANCELLED', 'NO_SHOW'))::int AS cancelled_no_show_count,
+          COUNT(*) FILTER (
+            WHERE appointment_type = 'PROPERTY_SITE_VISIT'
+              AND status IN ('SCHEDULED', 'CONFIRMED')
+              AND starts_at >= NOW()
+          )::int AS upcoming_site_visits
+        FROM appointments
+        WHERE company_id = ${companyId}::uuid
+          AND starts_at >= ${range.start}
+          AND starts_at <= ${range.end}
+          ${scopedUserId ? Prisma.sql`AND assigned_to_user_id = ${scopedUserId}::uuid` : Prisma.empty}
+      `,
+      isSalesRepScope
+        ? Promise.resolve([])
+        : tx.$queryRaw<
+            Array<{
+              active_workflows: number;
+              pending_approvals: number;
+              total_campaigns: number;
+              completed_campaigns: number;
+            }>
+          >`
+            SELECT
+              (SELECT COUNT(*)::int FROM workflows WHERE company_id = ${companyId}::uuid AND status = 'ACTIVE') AS active_workflows,
+              (SELECT COUNT(*)::int FROM workflow_approvals WHERE company_id = ${companyId}::uuid AND status = 'PENDING') AS pending_approvals,
+              (SELECT COUNT(*)::int FROM campaigns WHERE company_id = ${companyId}::uuid) AS total_campaigns,
+              (SELECT COUNT(*)::int FROM campaigns WHERE company_id = ${companyId}::uuid AND status = 'COMPLETED') AS completed_campaigns
+          `,
     ]);
 
     const leadAgg = leadAggRows[0] ?? {
@@ -773,6 +854,23 @@ export async function getDashboardMetrics(
           enquiries: propInterestMap.get(day) ?? 0,
         })),
         topProperties: topPropertiesRows,
+      },
+      operationsSummary: {
+        appointments: {
+          scheduled: appointmentAggRows[0]?.scheduled_count ?? 0,
+          confirmed: appointmentAggRows[0]?.confirmed_count ?? 0,
+          completed: appointmentAggRows[0]?.completed_count ?? 0,
+          cancelledOrNoShow: appointmentAggRows[0]?.cancelled_no_show_count ?? 0,
+          upcomingSiteVisits: appointmentAggRows[0]?.upcoming_site_visits ?? 0,
+        },
+        automation: isSalesRepScope
+          ? null
+          : {
+              activeWorkflows: automationAggRows[0]?.active_workflows ?? 0,
+              pendingApprovals: automationAggRows[0]?.pending_approvals ?? 0,
+              totalCampaigns: automationAggRows[0]?.total_campaigns ?? 0,
+              completedCampaigns: automationAggRows[0]?.completed_campaigns ?? 0,
+            },
       },
     };
   });

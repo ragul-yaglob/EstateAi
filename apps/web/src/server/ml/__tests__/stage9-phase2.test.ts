@@ -162,7 +162,10 @@ describe("Stage 9 Phase 2 — Trusted Model Registry Activation & Rollback", () 
         modelVersionId: "mv-tier1",
         actorUserId: ownerCtx.userId,
       })
-    ).rejects.toThrowError(/MODEL_NOT_ELIGIBLE_FOR_PROMOTION/);
+    ).rejects.toMatchObject({
+      code: "MODEL_NOT_ELIGIBLE_FOR_PROMOTION",
+      statusCode: 409,
+    });
 
     expect(mockModelUpdate).not.toHaveBeenCalled();
   });

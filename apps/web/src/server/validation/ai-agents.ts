@@ -102,8 +102,6 @@ export const executeAgentSchema = z.object({
   threadId: z.string().trim().min(1).max(180).optional(),
   messageText: z.string().trim().min(1).max(4000),
   activeLanguage: z.enum(["en", "ta"]).default("en"),
-  allowOllama: z.boolean().optional(),
-  modelName: z.string().trim().min(1).max(120).optional(),
   idempotencyKey: z
     .string()
     .trim()
@@ -114,8 +112,6 @@ export const executeAgentSchema = z.object({
 
 export const leadAssistSchema = z.object({
   companyId: z.string().uuid().optional(),
-  allowOllama: z.boolean().optional(),
-  modelName: z.string().trim().min(1).max(120).optional(),
   idempotencyKey: z
     .string()
     .trim()
@@ -136,8 +132,6 @@ export const leadScoreExecuteSchema = z.object({
 export const managerAssistantQuerySchema = z.object({
   companyId: z.string().uuid().optional(),
   question: z.string().trim().min(2).max(2000),
-  allowOllama: z.boolean().optional(),
-  modelName: z.string().trim().min(1).max(120).optional(),
   idempotencyKey: z
     .string()
     .trim()
