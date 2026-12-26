@@ -19,7 +19,8 @@ export type Permission =
   | "integrations:manage"
   | "campaigns:manage"
   | "audit_logs:read"
-  | "reports:read";
+  | "reports:read"
+  | "notifications:read";
 
 export interface AuthContext {
   userId: string;
@@ -51,6 +52,7 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     "campaigns:manage",
     "audit_logs:read",
     "reports:read",
+    "notifications:read",
   ],
   COMPANY_OWNER: [
     "company:settings:write",
@@ -69,6 +71,7 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     "campaigns:manage",
     "audit_logs:read",
     "reports:read",
+    "notifications:read",
   ],
   COMPANY_ADMIN: [
     "company:settings:write",
@@ -86,6 +89,7 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     "campaigns:manage",
     "audit_logs:read",
     "reports:read",
+    "notifications:read",
   ],
   SALES_MANAGER: [
     "team:users:read",
@@ -98,12 +102,14 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     "ai_agents:assist",
     "campaigns:manage",
     "reports:read",
+    "notifications:read",
   ],
   SALES_REP: [
     "properties:read",
     "leads:write",
     "ai_agents:assist",
     "reports:read",
+    "notifications:read",
   ],
 };
 

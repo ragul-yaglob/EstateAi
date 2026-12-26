@@ -1,7 +1,9 @@
 import { NextRequest } from "next/server";
 import { requireAuth } from "@/server/security/session";
-import { listAuditLogs } from "@/server/services/audit.service";
+import { listAuditLogs, listAuditLogsQuerySchema } from "@/server/services/audit.service";
 import { apiSuccess, getRequestMeta, handleApiError } from "@/server/http/api-response";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const meta = getRequestMeta(request);
@@ -11,17 +13,20 @@ export async function GET(request: NextRequest) {
     const ctx = await requireAuth(request);
     ctxCompanyId = ctx.companyId;
     ctxUserId = ctx.userId;
-    const page = Number(request.nextUrl.searchParams.get("page") ?? "1");
-    const pageSize = Number(request.nextUrl.searchParams.get("pageSize") ?? "25");
-    const action = request.nextUrl.searchParams.get("action") ?? undefined;
-    const targetCompanyId = request.nextUrl.searchParams.get("companyId") ?? undefined;
+    const sp = Object.fromEntries(request.nextUrl.searchParams.entries());
+    const query = listAuditLogsQuerySchema.parse(sp);
 
-    const result = await listAuditLogs(ctx, { page, pageSize, action, targetCompanyId });
+    const result = await listAuditLogs(ctx, query);
     return apiSuccess(
       { items: result.items },
       {
         requestId: meta.requestId,
-        meta: { page: result.page, pageSize: result.pageSize, total: result.total },
+        meta: {
+          page: result.page,
+          pageSize: result.pageSize,
+          total: result.total,
+          totalPages: result.totalPages,
+        },
       }
     );
   } catch (error) {

@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { slugifyCompanyName } from "@/lib/utils";
-import { hashPassword, verifyPassword } from "@/server/security/crypto";
+import { hashPassword, hashSessionToken, verifyPassword } from "@/server/security/crypto";
 import {
   createUserSession,
   revokeSessionByToken,
@@ -9,7 +10,12 @@ import {
 } from "@/server/security/session";
 import { writeAuditLog } from "@/server/services/audit.service";
 import { ServiceError } from "@/server/http/api-response";
-import { LoginInput, RegisterInput } from "@/server/validation/auth";
+import {
+  AcceptTeamInvitationInput,
+  CompletePasswordResetInput,
+  LoginInput,
+  RegisterInput,
+} from "@/server/validation/auth";
 
 export async function registerCompanyOwner(input: RegisterInput, meta: SessionClientMeta = {}) {
   const existingUser = await prisma.user.findUnique({
@@ -155,6 +161,188 @@ export async function loginWithPassword(input: LoginInput, meta: SessionClientMe
     },
     session,
   };
+}
+
+export async function acceptTeamInvitation(
+  input: AcceptTeamInvitationInput,
+  meta: SessionClientMeta = {}
+) {
+  const tokenHash = hashSessionToken(input.token);
+  const now = new Date();
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.invitation_token_hash', ${tokenHash}, true)`;
+      const invitation = await tx.userInvitation.findUnique({
+        where: { tokenHash },
+        select: {
+          id: true,
+          companyId: true,
+          email: true,
+          fullName: true,
+          role: true,
+          expiresAt: true,
+          acceptedAt: true,
+          revokedAt: true,
+        },
+      });
+
+      if (
+        !invitation ||
+        invitation.acceptedAt ||
+        invitation.revokedAt ||
+        invitation.expiresAt <= now
+      ) {
+        throw new ServiceError(
+          "INVITATION_INVALID",
+          "This invitation is invalid, expired, or has already been used.",
+          400
+        );
+      }
+
+      const passwordHash = await hashPassword(input.password);
+      await tx.$executeRaw`SELECT set_config('app.current_company_id', ${invitation.companyId}, true)`;
+      await tx.$executeRaw`SELECT set_config('app.is_super_admin', 'false', true)`;
+      const claimed = await tx.userInvitation.updateMany({
+        where: {
+          id: invitation.id,
+          tokenHash,
+          acceptedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { acceptedAt: now },
+      });
+
+      if (claimed.count !== 1) {
+        throw new ServiceError(
+          "INVITATION_INVALID",
+          "This invitation is invalid, expired, or has already been used.",
+          400
+        );
+      }
+
+      const user = await tx.user.create({
+        data: {
+          companyId: invitation.companyId,
+          email: invitation.email,
+          fullName: invitation.fullName,
+          passwordHash,
+          role: invitation.role,
+          status: "ACTIVE",
+        },
+        select: { id: true, companyId: true, email: true, fullName: true, role: true },
+      });
+
+      await writeAuditLog(
+        {
+          companyId: user.companyId,
+          actorUserId: user.id,
+          action: "team.invitation_accepted",
+          resourceType: "user",
+          resourceId: user.id,
+          metadata: { email: user.email, role: user.role, invitationId: invitation.id },
+          ipAddress: meta.ipAddress,
+        },
+        tx
+      );
+
+      return { accepted: true, email: user.email };
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      throw new ServiceError(
+        "EMAIL_ALREADY_EXISTS",
+        "An account with this email address already exists.",
+        409
+      );
+    }
+    throw error;
+  }
+}
+
+export async function completePasswordReset(
+  input: CompletePasswordResetInput,
+  meta: SessionClientMeta = {}
+) {
+  const tokenHash = hashSessionToken(input.token);
+  const now = new Date();
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.password_reset_token_hash', ${tokenHash}, true)`;
+      const reset = await tx.passwordResetToken.findUnique({
+        where: { tokenHash },
+        select: {
+          id: true,
+          companyId: true,
+          userId: true,
+          expiresAt: true,
+          consumedAt: true,
+          revokedAt: true,
+        },
+      });
+
+      if (!reset || reset.consumedAt || reset.revokedAt || reset.expiresAt <= now) {
+        throw new ServiceError(
+          "PASSWORD_RESET_INVALID",
+          "This password reset link is invalid, expired, or has already been used.",
+          400
+        );
+      }
+
+      const passwordHash = await hashPassword(input.password);
+      await tx.$executeRaw`SELECT set_config('app.current_company_id', ${reset.companyId}, true)`;
+      await tx.$executeRaw`SELECT set_config('app.is_super_admin', 'false', true)`;
+      const claimed = await tx.passwordResetToken.updateMany({
+        where: {
+          id: reset.id,
+          tokenHash,
+          consumedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { consumedAt: now },
+      });
+
+      if (claimed.count !== 1) {
+        throw new ServiceError(
+          "PASSWORD_RESET_INVALID",
+          "This password reset link is invalid, expired, or has already been used.",
+          400
+        );
+      }
+
+      await tx.user.update({
+        where: { id: reset.userId },
+        data: { passwordHash },
+      });
+      await tx.session.updateMany({
+        where: { userId: reset.userId, companyId: reset.companyId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await writeAuditLog(
+        {
+          companyId: reset.companyId,
+          actorUserId: reset.userId,
+          action: "auth.password_reset_completed",
+          resourceType: "user",
+          resourceId: reset.userId,
+          ipAddress: meta.ipAddress,
+        },
+        tx
+      );
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+      throw new ServiceError(
+        "PASSWORD_RESET_INVALID",
+        "This password reset link is invalid, expired, or has already been used.",
+        400
+      );
+    }
+    throw error;
+  }
 }
 
 export async function logoutSession(

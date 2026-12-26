@@ -24,19 +24,32 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required."),
 });
 
-export const createTeamMemberSchema = z.object({
+export const createTeamInvitationSchema = z.object({
   fullName: z.string().trim().min(2).max(140),
   email: z.string().trim().email().toLowerCase(),
-  password: z.string().min(10).max(128),
   role: z.enum(["COMPANY_ADMIN", "SALES_MANAGER", "SALES_REP"]),
+});
+
+export const acceptTeamInvitationSchema = z.object({
+  token: z.string().min(40).max(128),
+  password: z.string().min(10).max(128),
+});
+
+export const completePasswordResetSchema = z.object({
+  token: z.string().min(40).max(128),
+  password: z.string().min(10).max(128),
 });
 
 export const updateTeamMemberSchema = z.object({
   role: z.enum(["COMPANY_ADMIN", "SALES_MANAGER", "SALES_REP"]).optional(),
   status: z.enum(["ACTIVE", "SUSPENDED"]).optional(),
+}).refine((value) => value.role !== undefined || value.status !== undefined, {
+  message: "Choose a role or account status to update.",
 });
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
-export type CreateTeamMemberInput = z.infer<typeof createTeamMemberSchema>;
+export type CreateTeamInvitationInput = z.infer<typeof createTeamInvitationSchema>;
+export type AcceptTeamInvitationInput = z.infer<typeof acceptTeamInvitationSchema>;
+export type CompletePasswordResetInput = z.infer<typeof completePasswordResetSchema>;
 export type UpdateTeamMemberInput = z.infer<typeof updateTeamMemberSchema>;

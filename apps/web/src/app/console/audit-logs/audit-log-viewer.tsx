@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
-import { FileText, Search } from "lucide-react";
+import { Download, FileText, Search } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -35,31 +36,71 @@ interface AuditLogItem {
 }
 
 interface AuditLogViewerProps {
+  companyId: string;
+  isSuperAdmin: boolean;
   initialItems: AuditLogItem[];
   initialTotal: number;
 }
 
-export function AuditLogViewer({ initialItems, initialTotal }: AuditLogViewerProps) {
+const RESOURCE_TYPES = [
+  "lead",
+  "customer",
+  "property",
+  "appointment",
+  "campaign",
+  "workflow",
+  "user",
+  "company",
+  "integration",
+  "ai_agent_run",
+];
+
+export function AuditLogViewer({
+  companyId,
+  isSuperAdmin,
+  initialItems,
+  initialTotal,
+}: AuditLogViewerProps) {
   const [items, setItems] = React.useState<AuditLogItem[]>(initialItems);
   const [total, setTotal] = React.useState<number>(initialTotal);
-  const [actionFilter, setActionFilter] = React.useState("");
+  const [searchFilter, setSearchFilter] = React.useState("");
+  const [resourceTypeFilter, setResourceTypeFilter] = React.useState("");
+  const [fromDate, setFromDate] = React.useState("");
+  const [toDate, setToDate] = React.useState("");
   const [page, setPage] = React.useState(1);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   const pageSize = 25;
 
-  async function fetchLogs(nextPage: number, nextAction: string) {
+  function buildFilterParams(
+    nextSearch = searchFilter,
+    nextResourceType = resourceTypeFilter,
+    nextFrom = fromDate,
+    nextTo = toDate
+  ) {
+    const params = new URLSearchParams();
+    if (isSuperAdmin && companyId) params.set("companyId", companyId);
+    if (nextSearch.trim()) params.set("search", nextSearch.trim());
+    if (nextResourceType) params.set("resourceType", nextResourceType);
+    if (nextFrom) params.set("from", new Date(`${nextFrom}T00:00:00`).toISOString());
+    if (nextTo) params.set("to", new Date(`${nextTo}T23:59:59`).toISOString());
+    return params;
+  }
+
+  async function fetchLogs(
+    nextPage: number,
+    nextSearch = searchFilter,
+    nextResourceType = resourceTypeFilter,
+    nextFrom = fromDate,
+    nextTo = toDate
+  ) {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams({
-        page: String(nextPage),
-        pageSize: String(pageSize),
-      });
-      if (nextAction.trim()) {
-        params.set("action", nextAction.trim());
-      }
+      const params = buildFilterParams(nextSearch, nextResourceType, nextFrom, nextTo);
+      params.set("page", String(nextPage));
+      params.set("pageSize", String(pageSize));
       const res = await fetch(`/api/v1/audit-logs?${params.toString()}`, {
         cache: "no-store",
       });
@@ -80,9 +121,11 @@ export function AuditLogViewer({ initialItems, initialTotal }: AuditLogViewerPro
 
   function handleSearch(e: React.FormEvent) {
     e.preventDefault();
-    void fetchLogs(1, actionFilter);
+    void fetchLogs(1);
   }
 
+  const exportHref = `/api/v1/audit-logs/export?${buildFilterParams().toString()}`;
+  const hasFilters = Boolean(searchFilter || resourceTypeFilter || fromDate || toDate);
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
@@ -91,6 +134,14 @@ export function AuditLogViewer({ initialItems, initialTotal }: AuditLogViewerPro
         breadcrumb="Administration"
         title="Audit Logs"
         description="Immutable security, authentication, and tenant mutation history."
+        actions={
+          <Button asChild variant="secondary" size="sm">
+            <a href={exportHref}>
+              <Download className="mr-1.5 h-4 w-4" />
+              Export CSV
+            </a>
+          </Button>
+        }
       />
 
       <form onSubmit={handleSearch} className="mb-4 flex flex-wrap items-center gap-2">
@@ -98,22 +149,55 @@ export function AuditLogViewer({ initialItems, initialTotal }: AuditLogViewerPro
           <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
           <Input
             className="pl-8"
-            placeholder="Filter exact action (e.g. auth.login_success)"
-            value={actionFilter}
-            onChange={(e) => setActionFilter(e.target.value)}
+            placeholder="Search action, resource, or ID..."
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
           />
         </div>
+        <Select
+          value={resourceTypeFilter}
+          onChange={(e) => {
+            const val = e.target.value;
+            setResourceTypeFilter(val);
+            void fetchLogs(1, searchFilter, val, fromDate, toDate);
+          }}
+          aria-label="Filter by resource type"
+        >
+          <option value="">All Resources</option>
+          {RESOURCE_TYPES.map((rt) => (
+            <option key={rt} value={rt}>
+              {rt}
+            </option>
+          ))}
+        </Select>
+        <Input
+          type="date"
+          className="w-auto"
+          value={fromDate}
+          onChange={(e) => setFromDate(e.target.value)}
+          aria-label="From date"
+        />
+        <Input
+          type="date"
+          className="w-auto"
+          value={toDate}
+          onChange={(e) => setToDate(e.target.value)}
+          aria-label="To date"
+        />
         <Button type="submit" variant="secondary" size="md" loading={loading}>
           Apply Filter
         </Button>
-        {actionFilter && (
+        {hasFilters && (
           <Button
             type="button"
             variant="ghost"
             size="md"
             onClick={() => {
-              setActionFilter("");
-              void fetchLogs(1, "");
+              setSearchFilter("");
+              setResourceTypeFilter("");
+              setFromDate("");
+              setToDate("");
+              void fetchLogs(1, "", "", "", "");
             }}
           >
             Clear
@@ -123,7 +207,7 @@ export function AuditLogViewer({ initialItems, initialTotal }: AuditLogViewerPro
 
       {error && (
         <div className="mb-4">
-          <ErrorBanner message={error} onRetry={() => fetchLogs(page, actionFilter)} />
+          <ErrorBanner message={error} onRetry={() => fetchLogs(page)} />
         </div>
       )}
 
@@ -194,7 +278,7 @@ export function AuditLogViewer({ initialItems, initialTotal }: AuditLogViewerPro
                 variant="secondary"
                 size="sm"
                 disabled={page <= 1 || loading}
-                onClick={() => fetchLogs(page - 1, actionFilter)}
+                onClick={() => fetchLogs(page - 1)}
               >
                 Previous
               </Button>
@@ -203,7 +287,7 @@ export function AuditLogViewer({ initialItems, initialTotal }: AuditLogViewerPro
                 variant="secondary"
                 size="sm"
                 disabled={page >= totalPages || loading}
-                onClick={() => fetchLogs(page + 1, actionFilter)}
+                onClick={() => fetchLogs(page + 1)}
               >
                 Next
               </Button>

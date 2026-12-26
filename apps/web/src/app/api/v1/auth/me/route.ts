@@ -7,7 +7,7 @@ export async function GET(request: NextRequest) {
   const meta = getRequestMeta(request);
   try {
     const ctx = await requireAuth(request);
-    return apiSuccess(
+    const response = apiSuccess(
       {
         user: {
           id: ctx.userId,
@@ -22,7 +22,12 @@ export async function GET(request: NextRequest) {
       },
       { requestId: meta.requestId }
     );
+    response.headers.set("Cache-Control", "no-store, private");
+    return response;
   } catch (error) {
-    return handleApiError(error, meta.requestId);
+    return handleApiError(error, meta.requestId, {
+      ipAddress: meta.ipAddress,
+      path: request.nextUrl.pathname,
+    });
   }
 }

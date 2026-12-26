@@ -14,7 +14,17 @@ export default function LoginPage() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
+  const [notice, setNotice] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
+
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("passwordReset") === "complete") {
+      setNotice("Your password has been updated. Sign in with your new credentials.");
+    } else if (params.get("invitation") === "accepted") {
+      setNotice("Your invitation has been accepted. Sign in with your new password.");
+    }
+  }, []);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -67,6 +77,12 @@ export default function LoginPage() {
             <Lock className="h-4 w-4 text-slate-400" aria-hidden="true" />
           </div>
 
+          {notice && (
+            <div className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+              {notice}
+            </div>
+          )}
+
           {error && (
             <div className="mb-4">
               <ErrorBanner title="Sign-in Failed" message={error} />
@@ -109,6 +125,16 @@ export default function LoginPage() {
               Create company workspace
             </Link>
           </div>
+          <p className="mt-3 text-center text-[11px] text-slate-500">
+            Have an administrator-issued token?{" "}
+            <Link href="/accept-invitation" className="font-medium text-blue-700 hover:underline">
+              Accept invitation
+            </Link>{" "}
+            ·{" "}
+            <Link href="/reset-password" className="font-medium text-blue-700 hover:underline">
+              Complete password reset
+            </Link>
+          </p>
         </div>
       </div>
     </div>

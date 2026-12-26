@@ -17,6 +17,8 @@ import {
 import { ErrorBanner } from "@/components/patterns/error-banner";
 
 interface CompanySettingsProps {
+  companyId: string;
+  isSuperAdmin: boolean;
   company: {
     id: string;
     name: string;
@@ -28,7 +30,11 @@ interface CompanySettingsProps {
   };
 }
 
-export function CompanySettingsForm({ company }: CompanySettingsProps) {
+export function CompanySettingsForm({
+  company,
+  companyId,
+  isSuperAdmin,
+}: CompanySettingsProps) {
   const [name, setName] = React.useState(company.name);
   const [timezone, setTimezone] = React.useState(company.timezone);
   const [currency, setCurrency] = React.useState(company.currency);
@@ -43,7 +49,8 @@ export function CompanySettingsForm({ company }: CompanySettingsProps) {
     setSavedNotice(false);
 
     try {
-      const res = await fetch("/api/v1/company/settings", {
+      const qs = isSuperAdmin ? `?companyId=${encodeURIComponent(companyId)}` : "";
+      const res = await fetch(`/api/v1/company/settings${qs}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, timezone, currency }),
