@@ -739,3 +739,95 @@ DROP ROLE IF EXISTS estateai_app;
   - Commit 6 (`8` files): `1f50c6abeebe45e0fa059a97b2b4e601bb3e9362` — `feat(security,rls): add migration 0016 and NOBYPASSRLS transaction context`
   - Commit 7 (`11` files): `chore(release): add production docker setup, README guide, and Phase 9 status` (Dockerfiles, `.dockerignore`s, `docker-compose.prod.yml`, `env.production.example`, `README.md`, `ESTATEAI_DEVELOPMENT_MASTER_STATUS.md`)
 - **Phase 9 Status:** **PASS — READY for authorized GitHub push** (no GitHub push, release tag, or deployment executed).
+
+## Production Engineering — Phase 10: Public Production Edge, CI/CD & Operational Hardening (COMPLETE — PASS)
+
+- **A. Production Configuration & Secret Guardrails:**
+  - Fixed `WEB_INTERNAL_URL` -> `WEB_APP_URL: http://web:3000` in `infra/docker/docker-compose.prod.yml` so `celery-worker-workflows` dispatches to `http://web:3000/api/v1/workflows/internal/dispatch-due`.
+  - Updated `apps/web/src/lib/env.ts` (`getServerEnv()`) to reject the default or trivial `ENCRYPTION_MASTER_KEY` when `NODE_ENV === "production"`, and updated `apps/web/Dockerfile` build-time placeholder accordingly.
+  - Updated `services/ai/app/core/config.py` (`Settings.validate_production_secrets`) to reject `dev_only_` / short `INTERNAL_SERVICE_SECRET` when `ai_environment == "production"`.
+  - Removed single-host `host.docker.internal` assumptions from `infra/docker/docker-compose.prod.yml` and `infra/docker/env.production.example`; documented managed `rediss://` Redis and external Ollama/LLM endpoints.
+- **B. TLS Reverse Proxy:** Added `infra/docker/nginx/estateai.conf.template` and `infra/docker/nginx/README.md` (with optional `--profile edge` service in `docker-compose.prod.yml`) for TLS 1.2/1.3 termination, HTTP->HTTPS redirect, HSTS, edge `/api/v1/auth/*` rate limiting, and overwriting client-spoofed `X-Forwarded-For` headers. No fake certificates created; TLS remains inactive until real DNS and certificates are provisioned.
+- **C. Authentication Rate Limiting:** Added `apps/web/src/server/security/rate-limit.ts` (`redis://` + `rediss://`, immediate RESP `-` error rejection, bounded `10,000`-entry per-instance in-memory fallback on Redis outage/timeout/rejection instead of fail-open, `extractTrustedClientIp()` ignoring client-supplied forwarding headers when `TRUSTED_PROXY_IPS` is unset and mapping untrusted callers to `ip:untrusted`, `429` + `Retry-After` + `Cache-Control: no-store, private` without account enumeration) protecting `/api/v1/auth/login`, `/register`, `/password-reset/complete`, and `/invitations/accept` prior to schema validation, and updated `getRequestMeta` in `apps/web/src/server/http/api-response.ts`.
+- **D. Security Headers:** Updated `apps/web/next.config.ts` (`getSecurityHeaders()`) to include a compatible `Content-Security-Policy` baseline and conditional `Strict-Transport-Security` (`https://` production only), preserving all existing headers.
+- **E. Production Compose Hardening:** Added `cpus`, `mem_limit`, `json-file` log rotation (`10m`, `5` files), and `stop_grace_period: 30s` on Celery workers in `infra/docker/docker-compose.prod.yml`.
+- **F. CI/CD:** Added `.github/workflows/ci.yml` covering `prisma validate`, `tsc --noEmit`, `next lint`, `vitest`, `pytest` (with Redis service), `docker compose config --quiet`, and `docker build --check` using safe CI placeholders.
+- **G. Health & Readiness Endpoints:** Separated public shallow liveness `GET /api/v1/health` from deep readiness `GET /api/v1/ready` (dependency details restricted to `X-Internal-Service-Secret` or `SUPER_ADMIN`/`COMPANY_ADMIN`).
+- **H. Database Security Review (`0001`–`0007` `FORCE RLS`):** Confirmed `26` tables in `0001`–`0007` use `ENABLE ROW LEVEL SECURITY` without `FORCE` (runtime `estateai_app` is non-owner `NOBYPASSRLS`, so RLS already applies). Prepared unapplied additive migration `apps/web/prisma/migrations/0017_force_rls_early_tables/migration.sql` pending explicit database approval.
+- **I. Backup & Recovery Documentation:** Updated `README.md` with Supabase backup/PITR requirements, retention guidance, `pg_dump`/`pg_restore` procedures, and recovery verification checklist (explicitly noting PITR activation and live restore drills remain external operational prerequisites).
+- **J. Verification Suite (All Passed After Final Edits):**
+  - `npx prisma validate` (`apps/web`): **PASS**
+  - `npx tsc --noEmit` (`apps/web`): **PASS** (`0` errors)
+  - `npm run lint` (`apps/web`, `next lint`): **PASS** (`0` errors, `0` warnings)
+  - `npx vitest run` (`apps/web`): **PASS** (`46` test files, `236` tests passed, including `6` new tests in `phase10-hardening.test.ts`)
+  - `pytest -q` (`services/ai`): **PASS** (`31` tests passed in `44.32s`, including `2` new tests in `test_phase10_config.py`)
+  - `docker compose config --quiet` (both `env.production.example` and `.env.production`) & `docker build --check` (all 4 Dockerfiles): **PASS**
+  - Secret scan (`WORKTREE_SECRET_HITS=0`) & `git fsck --no-progress`: **PASS**
+- **Remaining External Dependencies (Blockers for Public Launch):**
+  1. Real DNS records and TLS certificates for `reverse-proxy` (`--profile edge`) + `https://` `NEXT_PUBLIC_APP_URL`.
+  2. External managed Redis (`rediss://`) and managed/internal LLM endpoint (`OLLAMA_BASE_URL`) for multi-host deployment.
+  3. Supabase dashboard PITR activation and isolated restore drill.
+  4. Explicit authorization for `git push origin main`, optional migration `0017_force_rls_early_tables`, and external WhatsApp/Email/Voice/Billing provider onboarding.
+  - **Targeted Rate-Limiter Security Review Re-verification:** `npx tsc --noEmit` (`0` errors), `npm run lint` (`0` errors/warnings), `npx vitest run src/server/security/__tests__/phase10-hardening.test.ts src/server/services/__tests__/auth-lifecycle.test.ts` (**PASS**, `2` files, `12` tests passed including Redis outage fallback, header-rotation/spoof bypass, and pre-validation route flood tests).
+- **Phase 10 Verdict:** **PASS** (code, configuration, CI/CD, tests, and documentation complete; public production launch remains **NOT READY** until external infrastructure/TLS/provider dependencies are provisioned).
+
+## Production Engineering — Phase 11: External Communication & Payment Provider Integrations (COMPLETE — SIMULATED MODE)
+
+- **1. Shared Webhook Security & `NOBYPASSRLS` Isolation:**
+  - Added `apps/web/src/server/security/webhook-security.ts` (`withWebhookIntegrationLookup`, `verifyWebhookTimestamp` 300s tolerance, `verifyHmacSha256Signature`).
+  - Updated `verifyWebhookChallenge`, `ingestSignedMetaWebhook` (`whatsapp.service.ts`), and `ingestSignedEmailWebhook` (`email.service.ts`) to resolve `integrations` via `app.webhook_lookup = 'true'` transaction-local GUC and reject `SUSPENDED` tenants.
+  - Prepared unapplied additive migration `apps/web/prisma/migrations/0018_phase11_providers_billing/migration.sql` (`subscription_plans`, `tenant_subscriptions`, `billing_invoices`, `payment_transactions`, `billing_refunds`, `usage_meter_records`, `communication_dlq_items`, `ENABLE + FORCE ROW LEVEL SECURITY`, and `integrations_webhook_lookup` policy).
+- **2. Encryption Key Rotation:** Upgraded `apps/web/src/server/security/crypto.ts` (`v1.` versioned AES-256-GCM ciphertext, `ENCRYPTION_MASTER_KEY_PREVIOUS` fallback in `env.ts`/`crypto.ts`, `rotateEncryptedSecret`, and audited `rotateTenantIntegrationSecrets` in `provider-infra.service.ts` without exposing decrypted secrets).
+- **3. Webhook Replay Protection & Rate Limiting:** Added `300s` timestamp replay validation (`assertValidWebhookTimestamp`), HMAC signature verification, `WebhookEvent` deduplication, and `enforceWebhookRateLimit` (`300 req / 60s` per IP) across WhatsApp, Email, Voice, and Billing webhooks.
+- **4. Communication Queues, DLQ, Quotas & Provider Health:** Added `comms_outbound` and `comms_dlq` Celery queues in `services/ai/app/worker/celery_app.py` + `comms_tasks.py`, `communication_dlq_items` + exponential backoff retry controls (`provider-infra.service.ts`, `/api/v1/integrations/dlq`), per-tenant daily quotas/cost metering (`checkAndConsumeCommunicationQuota`), and 24h provider circuit-breaker telemetry (`getProviderHealthAndCircuitSummary`).
+- **5. WhatsApp, Email & Voice Adapters (SIMULATED Default):**
+  - **WhatsApp:** Added media upload/download/send (`SimulatedWhatsAppProvider` + `MetaCloudWhatsAppProvider`) and `reconcileByIdempotencyKey` (`whatsapp/provider.ts`). `SimulatedWhatsAppProvider` remains default.
+  - **Email:** Added `"complained"` -> `COMPLAINT` `EmailSuppression` handling (`email.service.ts`), `ResendEmailProvider` / `SesEmailProvider` stubs, `refreshOAuthAccessToken()`, and `dispatchTransactionalAuthEmail()` hook (`email/provider.ts`, `SIMULATED` default).
+  - **Voice:** Added `ExotelVoiceProvider` (locked/disabled by default) and `verifyExotelWebhookSignature` (`voice/provider.ts`), plus daily Celery Beat voice recording retention cleanup (`/api/v1/voice/internal/cleanup-recordings` + `cleanup_expired_voice_recordings` purging only `recordingRetentionUntil <= now`).
+- **6. Billing & Subscriptions (SIMULATED Default):** Added `PaymentProviderAdapter`, `SimulatedBillingProvider` (default), `StripeBillingAdapter`, `RazorpayBillingAdapter` (`apps/web/src/server/billing/provider.ts`), tenant-isolated subscription/trial/renewal/cancellation/checkout/invoice/refund services (`billing.service.ts`), `/api/v1/billing/*`, and `/api/v1/webhooks/billing`.
+- **7. Integration & Billing UI:** Upgraded `/console/integrations` (encrypted credential status without exposing secrets, webhook URLs/headers, 24h provider health/quotas/DLQ) and `/console/billing` (subscription status, invoice history, daily channel usage/quotas, graceful fallback while `0018` is unapplied).
+- **8. Verification Results:**
+  - `npx prisma validate` & `npx prisma generate` (`apps/web`): **PASS**
+  - `npx tsc --noEmit` (`apps/web`): **PASS** (`0` errors)
+  - `npm run lint` (`apps/web`, `next lint`): **PASS** (`0` errors, `0` warnings)
+  - `npx vitest run` (`apps/web`): **PASS** (`47` test files, `246` tests passed, including `8` in `phase11-providers-billing.test.ts`)
+  - `pytest -q` (`services/ai`): **PASS** (`34` tests passed in `62.38s`, `0` failed, including `test_workflow_worker.py::test_redis_distributed_lock_and_heartbeat_and_graceful_timeout_recovery` and `3` tests in `test_phase11_comms_tasks.py`; verified with `estateai-redis` healthy on port `6380` returning `PONG`).
+  - `docker compose config --quiet` (both `env.production.example` and `.env.production`), `docker build --check` (all `4` Dockerfiles: `0` warnings), secret scan (`WORKTREE_SECRET_HITS=0`), and `git fsck --no-progress`: **PASS**.
+- **Migration `0018` & Provider Activation Status:** `0018_phase11_providers_billing` is **prepared only (not applied)**. All external providers (WhatsApp Cloud API, Email SMTP/OAuth/API, Voice Exotel, Billing Stripe/Razorpay) remain in **SIMULATED / disabled mode** with zero real messages, emails, calls, or payments executed.
+- **Remaining External Dependencies (Before Live Provider Activation):** Explicit DB approval for migrations `0017`–`0018`, real provider accounts/keys/webhook secrets, and Phase 10 public HTTPS/TLS DNS & certificates.
+- **Phase 11 Verdict:** **PASS (SIMULATED / Code-Complete)** — public live provider activation remains **NOT READY** until DB migration `0018`, public HTTPS/TLS, and external provider credentials are explicitly approved.
+
+## Production Engineering — Phase 12: Production Deployment & Live Infrastructure (READ-ONLY Audit)
+
+- **Overall Production Readiness Verdict:** **NOT READY** for public live deployment (code, Dockerfiles, Compose, CI, and Supabase `0001`–`0016` + `estateai_app` `NOBYPASSRLS` are verified for local/staging `SIMULATED` operation, while live public deployment is blocked by external infrastructure, unapplied migrations `0017`–`0018`, unpushed Phase 10–11 Git commits, and unconfigured TLS/DNS/Redis/LLM/monitoring).
+- **Supabase Mumbai Connectivity & Migrations (Read-Only):**
+  - `SELECT current_user, current_database(), version()` via `estateai_app`: **PASS** (`usr=estateai_app`, `db=postgres`, `PostgreSQL 17.12`, `aws-1-ap-south-1.pooler.supabase.com:5432`, `sslmode=require`).
+  - `npx prisma migrate status`: `18` migrations found; `0001`–`0016` applied, **`0017_force_rls_early_tables`** and **`0018_phase11_providers_billing`** pending explicit DB approval.
+  - Supabase PITR backup activation and isolated `pg_restore` drill remain unverified external prerequisites.
+- **Deployment, Redis, AI & Security Findings (Summary):**
+  - **CRITICAL:** (1) No live cloud host/VPS, public domain, DNS (`A`/`AAAA`), or real TLS certificates (`fullchain.pem`/`privkey.pem`) provisioned for `reverse-proxy` (`--profile edge`); (2) `.env.production` still targets `http://localhost:3100`, `redis://host.docker.internal:6380`, and `http://host.docker.internal:11434` (single-host, non-TLS); (3) Migrations `0017`–`0018` unapplied on Supabase Mumbai (`Phase 11` billing/DLQ/quota/webhook-lookup tables not yet in DB).
+  - **HIGH:** (4) Phase 10–11 changes (`25` modified, `18` untracked) uncommitted locally and `main` is `7+` commits ahead of `origin/main`; (5) No managed TLS Redis (`rediss://`) or dedicated production LLM/Ollama host (`>=16 GB` RAM for `llama3.1:8b` CPU or GPU instance) provisioned; (6) `TRUSTED_PROXY_IPS` unset in `.env.production`; (7) Supabase PITR & restore drill not yet executed; (8) External providers (WhatsApp, Email, Exotel, Stripe/Razorpay) remain intentionally `SIMULATED` / disabled.
+  - **MEDIUM:** (9) No centralized log aggregation, APM/error tracking (Sentry/OTel), or uptime/alerting hooks; (10) No CD/registry image-push pipeline (`.github/workflows/ci.yml` runs CI checks only); (11) `estateai-prod-ai-artifacts` Docker volume is single-node local storage (`S3`/`R2` or shared volume needed for multi-node ML/media); (12) Supabase Session Pooler connection limits should be reviewed under multi-worker load.
+  - **LOW:** (13) Property gallery uses PostgreSQL `BYTEA` (`<=5 MB`/image) rather than external object storage (`S3`/`R2`).
+
+### Phase 12 — Local Production-Readiness & Release Preparation (LOCAL PREP COMPLETE — DEPLOYMENT BLOCKED BY EXTERNAL INFRASTRUCTURE)
+
+- **Work Completed (Local-Only):**
+  - **Production Env Readiness Helper:** Added `auditProductionEnvReadiness()` in `apps/web/src/lib/env.ts` validating `https://` `NEXT_PUBLIC_APP_URL`, `rediss://` `REDIS_URL`, `TRUSTED_PROXY_IPS`, `DATABASE_URL` `sslmode=require`, and non-local `OLLAMA_BASE_URL` without breaking local `next build`.
+  - **Compose, Proxy & Celery Hardening:** Added `init: true`, `stop_grace_period: 15s` on `web`/`ai`, and `nginx -t` healthcheck on `reverse-proxy` in `infra/docker/docker-compose.prod.yml`; added `server_tokens off`, `gzip`, and upstream timeouts in `infra/docker/nginx/estateai.conf.template`; added `broker_connection_retry_on_startup=True`, `broker_connection_max_retries=10`, `task_acks_late=True`, and `worker_cancel_long_running_tasks_on_connection_loss=True` in `services/ai/app/worker/celery_app.py`.
+  - **Runbooks & Release Plan:** Created `docs/11-production-deployment-runbook.md` covering the 3-commit release sequence (`Commit A` Phase 10/12 edge & CI, `Commit B` migrations `0017`–`0018` + Phase 11 providers/billing, `Commit C` docs/master status), pre-migration `pg_dump` backup, post-migration RLS/NOBYPASSRLS SQL checks, deployment/rollback procedures, and uptime/error-tracking/log/PITR-drill guidance.
+- **Verification Results (All Passed After Final Edits):**
+  - `npx prisma validate`, `npx tsc --noEmit` (`0` errors), `npm run lint` (`0` errors/warnings), `npx vitest run` (**47 files, 247 tests passed**, including `9` in `phase10-hardening.test.ts` and `8` in `phase11-providers-billing.test.ts`).
+  - `pytest -q` (`services/ai`): **34 passed in 78.05s** (`0` failed).
+  - `docker compose config --quiet` (both `env.production.example` and `.env.production`), `docker build --check` (all `4` Dockerfiles: `0` warnings), `WORKTREE_SECRET_HITS=0`, and `git fsck --no-progress`: **PASS**.
+- **Database Migration & Git Release Readiness:**
+  - `0017_force_rls_early_tables` and `0018_phase11_providers_billing` remain **prepared only (not applied)** pending explicit DB approval.
+  - **Local Release Commits on `main` (Ahead 10 of `origin/main`, Not Pushed):**
+    - Commit A (`19` files): `5944b57eb99aac245e185ca1df2e96e23c031a84` — `feat(security,infra): harden production edge, rate limiting, CI, and compose`
+    - Commit B (`29` files): `7f69694f79b07f1a378ec57e9836c7cf2f6a5134` — `feat(providers,billing): add migration 0017-0018, key rotation, webhooks, DLQ, and billing`
+    - Commit C (`3` files): `docs(release): add production deployment runbook, README, and status` (`README.md`, `docs/11-production-deployment-runbook.md`, `ESTATEAI_DEVELOPMENT_MASTER_STATUS.md`)
+- **Remaining External Blockers & Next Required User Decisions:**
+  1. Authorize `git push origin main` when ready to sync all 10 local commits to GitHub.
+  2. Authorize `pg_dump` backup and `npx prisma migrate deploy` for `0017`–`0018` on Supabase Mumbai.
+  3. Provision production cloud host, DNS, TLS certs, managed `rediss://` Redis, external LLM endpoint, Supabase PITR + restore drill, and monitoring/alerting.
+  4. Keep external WhatsApp, Email, Voice, and Billing providers `SIMULATED` until separate provider onboarding approval.

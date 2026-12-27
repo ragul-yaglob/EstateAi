@@ -118,18 +118,20 @@ celery -A app.worker.celery_app beat --loglevel=INFO
 - `services/ai/Dockerfile.beat`: Non-root Celery Beat scheduler image with persistent `/app/run` schedule state.
 
 ### 2. Production Compose (`infra/docker/docker-compose.prod.yml`)
-1. Prepare `.env.production` at repository root from `infra/docker/env.production.example` (never commit `.env.production`).
+1. Prepare `.env.production` at repository root from `infra/docker/env.production.example` (never commit `.env.production`). Use managed Redis (`rediss://...`), external/managed `OLLAMA_BASE_URL`, `https://` `NEXT_PUBLIC_APP_URL`, and `TRUSTED_PROXY_IPS`.
 2. Validate configuration:
    ```bash
    docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.production config --quiet
    ```
-3. Build & run isolated stack (`estateai-prod`, web bound to `127.0.0.1:3100:3000`, FastAPI internal-only `8000`):
+3. Build & run isolated stack (`estateai-prod`, web bound to `127.0.0.1:3100:3000`, FastAPI internal-only `8000`, with 30s worker shutdown grace period and JSON log rotation):
    ```bash
    docker compose -p estateai-prod -f infra/docker/docker-compose.prod.yml --env-file .env.production up -d --build
    ```
+4. For public HTTPS/TLS edge termination (`--profile edge`), provision real DNS records and TLS certificates (`fullchain.pem`, `privkey.pem`) as documented in `infra/docker/nginx/README.md`.
 
-### 3. Health Checks
-- Web: `GET http://127.0.0.1:3100/api/v1/health` (verifies Next.js, Supabase `estateai_app` connection, and AI service reachability)
+### 3. Health & Readiness Probes
+- Web Public Liveness: `GET /api/v1/health` (shallow `200 OK` status without exposing internal dependencies)
+- Web Deep Readiness: `GET /api/v1/ready` (checks PostgreSQL and AI service; detailed dependency status requires `X-Internal-Service-Secret` or `SUPER_ADMIN`/`COMPANY_ADMIN` session)
 - AI Service: `GET /health` and `GET /ready` (verifies FastAPI, Ollama, Redis, and Celery workflow heartbeat)
 - Workers: `celery -A app.worker.celery_app inspect ping`
 - Beat: `/app/run/celerybeat.pid` presence and 30s Redis heartbeat (`estateai:workflow_worker:heartbeat`)
@@ -137,8 +139,23 @@ celery -A app.worker.celery_app beat --loglevel=INFO
 ---
 
 ## Security, Backup & Recovery Guidance
-- **Security:** Keep `SESSION_SECRET`, `INTERNAL_SERVICE_SECRET`, and `ENCRYPTION_MASTER_KEY` out of source control (`.gitignore` and `.dockerignore` exclude `.env`, `.env.*`, `*.dump`, `*.bak`, `*.pem`, `*.key`). Place a TLS reverse proxy in front of port `3100` with `https://` `NEXT_PUBLIC_APP_URL` so `Secure` session cookies are enabled. Keep external WhatsApp, Email, Voice, and Billing in `SIMULATED` / read-only mode until provider onboarding.
-- **Backup & Recovery:** Always capture a `pg_dump -Fc` snapshot (verified with `pg_restore --list`) before applying schema migrations. Never run `prisma migrate reset` on populated databases. Use `/console/operations` (`POST /api/v1/operations/recover`) for audited recovery of overdue approvals, abandoned automation events, and stale AI runs.
+- **Security:** Keep `SESSION_SECRET`, `INTERNAL_SERVICE_SECRET`, and `ENCRYPTION_MASTER_KEY` out of source control (`.gitignore` and `.dockerignore` exclude `.env`, `.env.*`, `*.dump`, `*.bak`, `*.pem`, `*.key`). Production mode rejects default `ENCRYPTION_MASTER_KEY` and `dev_only_` secrets. Public auth routes (`/api/v1/auth/login`, `/register`, `/password-reset/complete`, `/invitations/accept`) enforce Redis-backed rate limiting with spoof-resistant proxy IP extraction (`TRUSTED_PROXY_IPS`). Keep external WhatsApp, Email, Voice, and Billing in `SIMULATED` / read-only mode until provider onboarding.
+- **Supabase Backup & PITR Requirements:** Enable Supabase automated daily backups and Point-in-Time Recovery (PITR) on the production project (recommended minimum 7–30 day PITR retention depending on compliance). *Note: PITR activation and live Supabase restore drills are operational prerequisites and are not claimed as active until verified in the Supabase dashboard.*
+- **`pg_dump` Procedure (Using `DIRECT_URL` `postgres` Role):**
+  ```bash
+  pg_dump "$DIRECT_URL" -Fc --no-owner --no-acl -f estateai_backup_$(date +%Y%m%d_%H%M%S).dump
+  pg_restore --list estateai_backup_*.dump | head -n 40
+  ```
+- **Restore Procedure (To Isolated Target Database — Never Overwrite Production Blindly):**
+  ```bash
+  pg_restore --dbname="$RESTORE_TARGET_DIRECT_URL" --clean --if-exists --no-owner --no-acl estateai_backup_YYYYMMDD_HHMMSS.dump
+  ```
+- **Recovery Verification Checklist:**
+  1. Confirm `pg_restore --list` succeeds with zero archive errors before any migration or release.
+  2. Restore into an isolated staging/recovery database and verify row counts on `companies`, `users`, `leads`, `properties`, `workflows`, and `_prisma_migrations`.
+  3. Verify `ENABLE` and `FORCE ROW LEVEL SECURITY` policies remain intact and `estateai_app` retains `NOBYPASSRLS`.
+  4. Verify `GET /api/v1/ready` with `X-Internal-Service-Secret` returns `database: connected`.
+  5. Use `/console/operations` (`POST /api/v1/operations/recover`) for audited recovery of overdue approvals, abandoned automation events, and stale AI runs.
 
 ---
 
