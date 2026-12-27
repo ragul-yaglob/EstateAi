@@ -16,10 +16,22 @@ const serverEnvSchema = z.object({
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, "ENCRYPTION_MASTER_KEY must be a 64-char hex string (32 bytes)")
     .default("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+  ENCRYPTION_MASTER_KEY_PREVIOUS: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined))
+    .refine(
+      (v) => v === undefined || /^[0-9a-fA-F]{64}$/.test(v),
+      "ENCRYPTION_MASTER_KEY_PREVIOUS must be a 64-char hex string (32 bytes)"
+    ),
   AI_SERVICE_URL: z.string().url().default("http://localhost:8000"),
   NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
   REDIS_URL: z.string().default("redis://localhost:6380/0"),
+  TRUSTED_PROXY_IPS: z.string().default(""),
 });
+
+const DEFAULT_ENCRYPTION_MASTER_KEY =
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
 
@@ -48,6 +60,12 @@ export function getServerEnv(): ServerEnv {
     ) {
       throw new Error("Development fallback secrets are forbidden in production.");
     }
+    if (
+      parsed.data.ENCRYPTION_MASTER_KEY.toLowerCase() === DEFAULT_ENCRYPTION_MASTER_KEY ||
+      /^([0-9a-fA-F])\1{63}$/.test(parsed.data.ENCRYPTION_MASTER_KEY)
+    ) {
+      throw new Error("Default or trivial ENCRYPTION_MASTER_KEY is forbidden in production.");
+    }
   }
 
   cachedEnv = parsed.data;
@@ -56,4 +74,30 @@ export function getServerEnv(): ServerEnv {
 
 export function resetServerEnvCacheForTest(): void {
   cachedEnv = null;
+}
+
+export function auditProductionEnvReadiness(
+  env: ServerEnv = getServerEnv(),
+  extraEnv: Record<string, string | undefined> = process.env
+): { readyForPublicProd: boolean; issues: string[] } {
+  const issues: string[] = [];
+
+  if (!env.NEXT_PUBLIC_APP_URL.startsWith("https://")) {
+    issues.push("NEXT_PUBLIC_APP_URL must use https:// for Secure cookies and HSTS.");
+  }
+  if (!env.REDIS_URL.startsWith("rediss://")) {
+    issues.push("REDIS_URL should use rediss:// (TLS) for managed production Redis.");
+  }
+  if (!env.TRUSTED_PROXY_IPS.trim()) {
+    issues.push("TRUSTED_PROXY_IPS should list trusted reverse-proxy IPs.");
+  }
+  if (!env.DATABASE_URL || !env.DATABASE_URL.includes("sslmode=require")) {
+    issues.push("DATABASE_URL must include sslmode=require.");
+  }
+  const ollamaUrl = (extraEnv.OLLAMA_BASE_URL ?? "").trim().toLowerCase();
+  if (ollamaUrl.includes("localhost") || ollamaUrl.includes("127.0.0.1") || ollamaUrl.includes("host.docker.internal")) {
+    issues.push("OLLAMA_BASE_URL must not target localhost or host.docker.internal in multi-host production.");
+  }
+
+  return { readyForPublicProd: issues.length === 0, issues };
 }

@@ -17,6 +17,7 @@ ENV NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL}
 RUN DATABASE_URL="postgresql://build:build@127.0.0.1:5432/build" \
     SESSION_SECRET="build_time_placeholder_secret_00000000000000000000000000000001" \
     INTERNAL_SERVICE_SECRET="build_time_placeholder_secret_00000000000000000000000000000002" \
+    ENCRYPTION_MASTER_KEY="a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" \
     npm run build && npm prune --omit=dev
 COPY --from=deps /app/node_modules/.prisma ./node_modules/.prisma
 

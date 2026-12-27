@@ -1,0 +1,86 @@
+name: EstateAI CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  web-checks:
+    name: Web (Prisma, TypeScript, ESLint, Vitest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://ci_user:ci_pass@127.0.0.1:5432/estateai_ci?sslmode=disable
+      DIRECT_URL: postgresql://ci_user:ci_pass@127.0.0.1:5432/estateai_ci?sslmode=disable
+      SESSION_SECRET: ci_only_placeholder_secret_000000000000000000000000000000000001
+      INTERNAL_SERVICE_SECRET: ci_only_placeholder_secret_000000000000000000000000000000000002
+      ENCRYPTION_MASTER_KEY: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      REDIS_URL: redis://127.0.0.1:6380/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npx prisma validate
+      - run: npx prisma generate
+      - run: npx tsc --noEmit
+      - run: npm run lint
+      - run: npx vitest run
+
+  ai-checks:
+    name: Python AI & ML (pytest)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: services/ai
+    env:
+      AI_ENVIRONMENT: test
+      INTERNAL_SERVICE_SECRET: ci_only_placeholder_secret_000000000000000000000000000000000002
+      REDIS_URL: redis://127.0.0.1:6380/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6380/1
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6380/2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements.txt -r requirements-ml.txt pytest
+      - run: pytest -q
+
+  docker-checks:
+    name: Docker Compose & Dockerfile Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate production Docker Compose configuration
+        run: >
+          docker compose
+          -f infra/docker/docker-compose.prod.yml
+          --env-file infra/docker/env.production.example
+          config --quiet
+      - name: Lint Dockerfiles
+        run: |
+          docker build --check apps/web
+          docker build --check -f services/ai/Dockerfile services/ai
+          docker build --check -f services/ai/Dockerfile.worker services/ai
+          docker build --check -f services/ai/Dockerfile.beat services/ai

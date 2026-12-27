@@ -1,5 +1,5 @@
 from functools import lru_cache
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,6 +36,16 @@ class Settings(BaseSettings):
     ml_max_request_bytes: int = Field(default=4 * 1024 * 1024)
     web_app_url: str = Field(default="http://127.0.0.1:3000")
     workflow_dispatch_timeout_seconds: float = Field(default=10.0)
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> "Settings":
+        if self.ai_environment.strip().lower() == "production":
+            secret = self.internal_service_secret.strip()
+            if not secret or len(secret) < 32 or secret.startswith("dev_only_"):
+                raise ValueError(
+                    "Development fallback or short INTERNAL_SERVICE_SECRET is forbidden in production."
+                )
+        return self
 
 
 @lru_cache

@@ -1,5 +1,11 @@
 name: estateai-prod
 
+x-default-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-ai-env: &ai-common-env
   AI_ENVIRONMENT: ${AI_ENVIRONMENT:-production}
   AI_SERVICE_HOST: 0.0.0.0
@@ -10,10 +16,10 @@ x-ai-env: &ai-common-env
   CELERY_BROKER_URL: ${CELERY_BROKER_URL}
   CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND}
   INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
-  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
   OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.1:8b}
   EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
-  WEB_INTERNAL_URL: http://web:3000
+  WEB_APP_URL: http://web:3000
 
 services:
   web:
@@ -21,10 +27,15 @@ services:
       context: ../../apps/web
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3100}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://app.example.com}
     image: estateai/web:${IMAGE_TAG:-latest}
     container_name: estateai-prod-web
     restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    cpus: "1.0"
+    mem_limit: 1024m
+    logging: *default-logging
     env_file:
       - path: ../../.env.production
         required: false
@@ -32,11 +43,12 @@ services:
       NODE_ENV: production
       PORT: 3000
       HOSTNAME: 0.0.0.0
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3100}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://app.example.com}
       AI_SERVICE_URL: http://ai:8000
       DATABASE_URL: ${DATABASE_URL}
       DIRECT_URL: ${DIRECT_URL:-}
       REDIS_URL: ${REDIS_URL}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
       SESSION_SECRET: ${SESSION_SECRET}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
@@ -67,6 +79,11 @@ services:
     image: estateai/ai:${IMAGE_TAG:-latest}
     container_name: estateai-prod-ai
     restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    cpus: "1.5"
+    mem_limit: 2048m
+    logging: *default-logging
     env_file:
       - path: ../../.env.production
         required: false
@@ -92,6 +109,11 @@ services:
     image: estateai/ai-worker:${IMAGE_TAG:-latest}
     container_name: estateai-prod-worker-workflows
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    cpus: "1.0"
+    mem_limit: 1024m
+    logging: *default-logging
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "celery", "--concurrency=2"]
     env_file:
       - path: ../../.env.production
@@ -117,6 +139,11 @@ services:
     image: estateai/ai-worker:${IMAGE_TAG:-latest}
     container_name: estateai-prod-worker-ml
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    cpus: "2.0"
+    mem_limit: 2048m
+    logging: *default-logging
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "ml_predict,ml_embed,ml_train", "--concurrency=2"]
     env_file:
       - path: ../../.env.production
@@ -144,6 +171,9 @@ services:
     image: estateai/ai-beat:${IMAGE_TAG:-latest}
     container_name: estateai-prod-beat
     restart: unless-stopped
+    cpus: "0.25"
+    mem_limit: 256m
+    logging: *default-logging
     env_file:
       - path: ../../.env.production
         required: false
@@ -162,6 +192,35 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 3
+
+  reverse-proxy:
+    image: nginx:1.27-alpine
+    container_name: estateai-prod-proxy
+    profiles: ["edge"]
+    restart: unless-stopped
+    init: true
+    cpus: "0.5"
+    mem_limit: 256m
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    environment:
+      TLS_DOMAIN: ${TLS_DOMAIN:-app.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/estateai.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${TLS_CERT_DIR:-./nginx/certs}:/etc/nginx/certs:ro
+    depends_on:
+      web:
+        condition: service_healthy
+    networks:
+      - estateai-prod-network
 
 networks:
   estateai-prod-network:

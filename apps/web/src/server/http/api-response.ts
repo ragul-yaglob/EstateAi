@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { AuthorizationError } from "@/server/security/rbac";
+import { extractTrustedClientIp } from "@/server/security/rate-limit";
 
 export interface RequestMeta {
   requestId: string;
@@ -11,8 +12,7 @@ export interface RequestMeta {
 
 export function getRequestMeta(request: NextRequest): RequestMeta {
   const requestId = request.headers.get("x-request-id") ?? `req_${crypto.randomUUID()}`;
-  const forwarded = request.headers.get("x-forwarded-for");
-  const ipAddress = forwarded ? forwarded.split(",")[0].trim() : null;
+  const ipAddress = extractTrustedClientIp(request);
   const userAgent = request.headers.get("user-agent")?.slice(0, 500) ?? null;
   return { requestId, ipAddress, userAgent };
 }
