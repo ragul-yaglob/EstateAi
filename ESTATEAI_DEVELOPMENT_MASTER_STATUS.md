@@ -828,6 +828,51 @@ DROP ROLE IF EXISTS estateai_app;
     - Commit C (`3` files): `docs(release): add production deployment runbook, README, and status` (`README.md`, `docs/11-production-deployment-runbook.md`, `ESTATEAI_DEVELOPMENT_MASTER_STATUS.md`)
 - **Remaining External Blockers & Next Required User Decisions:**
   1. Authorize `git push origin main` when ready to sync all 10 local commits to GitHub.
-  2. Authorize `pg_dump` backup and `npx prisma migrate deploy` for `0017`–`0018` on Supabase Mumbai.
-  3. Provision production cloud host, DNS, TLS certs, managed `rediss://` Redis, external LLM endpoint, Supabase PITR + restore drill, and monitoring/alerting.
-  4. Keep external WhatsApp, Email, Voice, and Billing providers `SIMULATED` until separate provider onboarding approval.
+  2. Provision production cloud host, DNS, TLS certs, managed `rediss://` Redis, external LLM endpoint, Supabase PITR + restore drill, and monitoring/alerting.
+  3. Keep external WhatsApp, Email, Voice, and Billing providers `SIMULATED` until separate provider onboarding approval.
+
+### Phase 12 — Authorized Supabase Migrations `0017`–`0018` Execution & Verification (`COMPLETE — PASS`)
+
+- **Pre-Migration Backup Verified:** `C:\Users\ADMIN\.gemini\antigravity\brain\04a32bc9-b75a-4d79-8028-23bf215c525e\scratch\backups\estateai_supabase_pre_0017_0018_20261227_130058.dump` (`663,497` bytes, SHA-256 `65C5231E5807C633CE64FAC89B285A1761BCC13E4B5E9CA999210B71300315AA`, `pg_restore --list`: `1,159` TOC lines).
+- **Migration Execution (`npx prisma migrate deploy` via `DIRECT_URL` `postgres`):**
+  - `0017_force_rls_early_tables`: **APPLIED** (`finished_at` set, `rolled_back_at=null`).
+  - `0018_phase11_providers_billing`: **APPLIED** (`finished_at` set, `rolled_back_at=null`).
+  - `npx prisma migrate status`: **`18` migrations found, `18` applied, `0` pending** (`Database schema is up to date!`).
+- **Post-Migration Database, RLS & `NOBYPASSRLS` Verification:**
+  - **Table & RLS Counts:** `71` public tables, `71` `rls_enabled`, `70` `rls_forced` (all `26` tables from `0001`–`0007` + all `7` new `0018` tables verified `relrowsecurity=true, relforcerowsecurity=true`).
+  - **Provider & Billing Schema (`0018`):** Verified `subscription_plans`, `tenant_subscriptions`, `billing_invoices`, `payment_transactions`, `billing_refunds`, `usage_meter_records`, `communication_dlq_items`, their least-privilege RLS policies, and `integrations_webhook_lookup` (`SELECT` on `app.webhook_lookup = 'true'`).
+  - **Runtime Role (`DATABASE_URL` = `estateai_app`):** Verified `current_user=estateai_app`, `rolsuper=false`, `rolbypassrls=false`, `_prisma_migrations` access denied (`SELECT`/`INSERT` = `false`, query throws permission denied), unscoped tenant table counts = `0`, and transaction-local `app.webhook_lookup='true'` lookup succeeds.
+  - **External Providers:** Remain `SIMULATED` / disabled (no live comms or payments activated).
+
+### Phase 12 — Production Infrastructure Planning: Cloud Hosting, Domain & HTTPS (PLANNING COMPLETE — NO RESOURCES CREATED)
+
+- **Compose Resource Baseline (`infra/docker/docker-compose.prod.yml`):** `web` (`1.0 vCPU / 1 GB`), `ai` (`1.5 vCPU / 2 GB`), `celery-worker-workflows` (`1.0 vCPU / 1 GB`), `celery-worker-ml` (`2.0 vCPU / 2 GB`), `celery-beat` (`0.25 vCPU / 256 MB`), `reverse-proxy` (`0.5 vCPU / 256 MB`) = `6.25 vCPU` sum / `6.5 GB` RAM peak (+ ~`1.5 GB` OS/Docker overhead).
+- **Recommended Hosting Provider:**
+  - **Primary:** **DigitalOcean (`BLR1` — Bangalore, India)** — lowest-ops Docker Compose VM (`4 vCPU / 8 GB RAM` MVP or `8 vCPU / 16 GB RAM` prod) + native **Managed Valkey/Redis (TLS `rediss://`)** in `BLR1` + predictable flat bandwidth + automated snapshots.
+  - **Alternative:** **AWS (`ap-south-1` — Mumbai)** — co-located in the exact same Mumbai region as Supabase Mumbai (`ap-south-1`) using EC2 (`t3.large`/`c6i.xlarge` or `c6i.2xlarge`) + ElastiCache for Redis (`rediss://`) + Route 53 + EBS snapshots; ideal when enterprise VPC/IAM/SES compliance is needed.
+- **Domain, DNS & HTTPS Plan (Not Registered/Changed):**
+  - Recommended subdomains: `app.<domain>` (primary Next.js + Nginx TLS), `api.<domain>` (optional webhook alias), `llm.<internal-domain>` (private/VPC Ollama endpoint).
+  - TLS Strategy: Let's Encrypt ACME (`fullchain.pem`, `privkey.pem` mounted into `reverse-proxy` `--profile edge`), `TLS 1.2/1.3`, HTTP `80`->`443` redirect, HSTS (`max-age=31536000`), `NEXT_PUBLIC_APP_URL="https://app.<domain>"`, and `TRUSTED_PROXY_IPS` set to the Docker bridge/proxy subnet.
+- **Outstanding User Decisions Before Provisioning:**
+  1. Approve primary hosting provider (`DigitalOcean BLR1` — **approved**: `8 vCPU / 16 GB RAM`, SSD, Managed Valkey TLS, Supabase Mumbai, Managed LLM API, Nginx + Let's Encrypt, `SIMULATED` comms/payments).
+  2. Provision DigitalOcean `BLR1` Droplet + Managed Valkey, register domain & DNS records, and authorize Let's Encrypt issuance on target host.
+  3. Authorize committing doc/template updates + `git push origin main` prior to host rollout.
+
+### Phase 12 — DigitalOcean `BLR1` Provisioning Documentation (`COMPLETE — NO RESOURCES CREATED`)
+
+- **Created `docs/12-digitalocean-blr1-provisioning-guide.md`:** Complete provisioning & deployment checklists covering DigitalOcean `BLR1` Droplet (`Ubuntu 24.04 LTS`, `8 vCPU / 16 GB RAM`, SSH hardening, non-root `deploy`, UFW/Cloud firewall `22/80/443`, `unattended-upgrades`), Managed Valkey (`BLR1`, `rediss://:25061/{0,1,2}`, `noeviction`), domain/DNS/Let's Encrypt auto-renewal + `TRUSTED_PROXY_IPS` verification, production env matrix, and deployment/health/backup/rollback/incident recovery runbook.
+- **Updated `infra/docker/env.production.example`:** Aligned template placeholders with DigitalOcean `BLR1` Managed Valkey (`25061`), `/opt/estateai/certs`, `TRUSTED_PROXY_IPS`, and managed LLM API endpoint (`SIMULATED` comms/payments preserved).
+- **Remaining Provisioning Prerequisites:** DigitalOcean Droplet & Managed Valkey creation, domain registration & DNS, Let's Encrypt TLS certs, managed LLM API credentials, and authorized `git push origin main`.
+
+### Phase 12 — Authorized Supabase Inspection & Pre-Migration `pg_dump` Backup (`PASS`)
+
+- **Read-Only Supabase Mumbai Inspection (`DIRECT_URL`):**
+  - Database & Version: `postgres`, `PostgreSQL 17.12` (`aarch64-unknown-linux-gnu`), `15,709,875` bytes (`~14.98 MB`).
+  - Migrations: `16` applied (`0001`–`0016`), **`0017_force_rls_early_tables`** and **`0018_phase11_providers_billing`** pending explicit approval.
+  - RLS & Role Verification: `64` public tables, `64` `rls_enabled`, `37` `rls_forced`; `estateai_app` verified `rolsuper=false, rolbypassrls=false` (`postgres` has `rolbypassrls=true` for migrations).
+- **Custom-Format Backup (`pg_dump 17.12 -Fc --no-owner --no-acl`) & Verification:**
+  - **File Location (Outside Repo, Restricted ACL `RAGUL\ADMIN:(F)`):** `C:\Users\ADMIN\.gemini\antigravity\brain\04a32bc9-b75a-4d79-8028-23bf215c525e\scratch\backups\estateai_supabase_pre_0017_0018_20261227_130058.dump`
+  - **Size:** `663,497` bytes
+  - **SHA-256:** `65C5231E5807C633CE64FAC89B285A1761BCC13E4B5E9CA999210B71300315AA`
+  - **`pg_restore --list`:** **PASS** (`1,159` TOC lines; confirmed `_prisma_migrations`, `leads`, `integrations`, and `public` schema objects present).
+  - **Readiness for Migration Approval:** **READY** — verified pre-migration backup exists; migrations `0017`–`0018` remain unapplied pending explicit authorization.
