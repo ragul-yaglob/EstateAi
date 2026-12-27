@@ -124,16 +124,11 @@ export function encryptSecret(plaintext: string): string {
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
   const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
-  return `${iv.toString("hex")}.${authTag.toString("hex")}.${encrypted.toString("hex")}`;
+  return `v1.${iv.toString("hex")}.${authTag.toString("hex")}.${encrypted.toString("hex")}`;
 }
 
-export function decryptSecret(ciphertext: string): string {
-  const parts = ciphertext.split(".");
-  if (parts.length !== 3) {
-    throw new Error("Invalid encrypted secret format.");
-  }
-  const [ivHex, tagHex, dataHex] = parts;
-  const key = Buffer.from(getServerEnv().ENCRYPTION_MASTER_KEY, "hex");
+function decryptWithKeyHex(ivHex: string, tagHex: string, dataHex: string, keyHex: string): string {
+  const key = Buffer.from(keyHex, "hex");
   const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
   decipher.setAuthTag(Buffer.from(tagHex, "hex"));
   const decrypted = Buffer.concat([
@@ -141,4 +136,34 @@ export function decryptSecret(ciphertext: string): string {
     decipher.final(),
   ]);
   return decrypted.toString("utf8");
+}
+
+export function decryptSecret(ciphertext: string): string {
+  const parts = ciphertext.split(".");
+  let ivHex: string;
+  let tagHex: string;
+  let dataHex: string;
+
+  if (parts.length === 4 && parts[0] === "v1") {
+    [, ivHex, tagHex, dataHex] = parts;
+  } else if (parts.length === 3) {
+    [ivHex, tagHex, dataHex] = parts;
+  } else {
+    throw new Error("Invalid encrypted secret format.");
+  }
+
+  const env = getServerEnv();
+  try {
+    return decryptWithKeyHex(ivHex, tagHex, dataHex, env.ENCRYPTION_MASTER_KEY);
+  } catch (primaryErr) {
+    if (env.ENCRYPTION_MASTER_KEY_PREVIOUS) {
+      return decryptWithKeyHex(ivHex, tagHex, dataHex, env.ENCRYPTION_MASTER_KEY_PREVIOUS);
+    }
+    throw primaryErr;
+  }
+}
+
+export function rotateEncryptedSecret(ciphertext: string): string {
+  const plaintext = decryptSecret(ciphertext);
+  return encryptSecret(plaintext);
 }

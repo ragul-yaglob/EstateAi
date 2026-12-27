@@ -566,6 +566,12 @@ model Company {
   notifications             Notification[]
   userInvitations           UserInvitation[]
   passwordResetTokens       PasswordResetToken[]
+  tenantSubscriptions       TenantSubscription[]
+  billingInvoices           BillingInvoice[]
+  paymentTransactions       PaymentTransaction[]
+  billingRefunds            BillingRefund[]
+  usageMeterRecords         UsageMeterRecord[]
+  communicationDlqItems     CommunicationDlqItem[]
 
   @@map("companies")
 }
@@ -2244,4 +2250,198 @@ model PasswordResetToken {
 
   @@index([companyId, userId, createdAt(sort: Desc)], map: "idx_password_reset_tokens_company_user")
   @@map("password_reset_tokens")
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  EXPIRED
+}
+
+enum BillingProviderMode {
+  SIMULATED
+  STRIPE
+  RAZORPAY
+}
+
+enum InvoiceStatus {
+  DRAFT
+  OPEN
+  PAID
+  VOID
+  UNCOLLECTIBLE
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+enum CommunicationDlqStatus {
+  PENDING
+  RETRIED
+  RESOLVED
+  DISCARDED
+}
+
+model SubscriptionPlan {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code              String   @unique @db.VarChar(40)
+  name              String   @db.VarChar(120)
+  planTier          PlanTier @default(STARTER) @map("plan_tier")
+  monthlyPriceMinor Int      @default(0) @map("monthly_price_minor")
+  currency          String   @default("INR") @db.VarChar(8)
+  trialDays         Int      @default(14) @map("trial_days")
+  limitsJson        Json     @default("{}") @map("limits_json")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  subscriptions TenantSubscription[]
+
+  @@map("subscription_plans")
+}
+
+model TenantSubscription {
+  id                     String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId              String              @unique @map("company_id") @db.Uuid
+  planId                 String              @map("plan_id") @db.Uuid
+  providerMode           BillingProviderMode @default(SIMULATED) @map("provider_mode")
+  externalCustomerId     String?             @map("external_customer_id") @db.VarChar(160)
+  externalSubscriptionId String?             @map("external_subscription_id") @db.VarChar(160)
+  status                 SubscriptionStatus  @default(TRIALING)
+  trialEndsAt            DateTime?           @map("trial_ends_at") @db.Timestamptz(6)
+  currentPeriodStart     DateTime            @default(now()) @map("current_period_start") @db.Timestamptz(6)
+  currentPeriodEnd       DateTime            @map("current_period_end") @db.Timestamptz(6)
+  cancelAtPeriodEnd      Boolean             @default(false) @map("cancel_at_period_end")
+  cancelledAt            DateTime?           @map("cancelled_at") @db.Timestamptz(6)
+  createdAt              DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company      Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  plan         SubscriptionPlan     @relation(fields: [planId], references: [id], onDelete: Restrict)
+  invoices     BillingInvoice[]
+  transactions PaymentTransaction[]
+
+  @@index([status, currentPeriodEnd], map: "idx_tenant_subscriptions_status_period")
+  @@map("tenant_subscriptions")
+}
+
+model BillingInvoice {
+  id                String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String              @map("company_id") @db.Uuid
+  subscriptionId    String?             @map("subscription_id") @db.Uuid
+  invoiceNumber     String              @unique @map("invoice_number") @db.VarChar(80)
+  status            InvoiceStatus       @default(OPEN)
+  amountDueMinor    Int                 @map("amount_due_minor")
+  amountPaidMinor   Int                 @default(0) @map("amount_paid_minor")
+  currency          String              @default("INR") @db.VarChar(8)
+  providerMode      BillingProviderMode @default(SIMULATED) @map("provider_mode")
+  externalInvoiceId String?             @map("external_invoice_id") @db.VarChar(160)
+  periodStart       DateTime            @map("period_start") @db.Timestamptz(6)
+  periodEnd         DateTime            @map("period_end") @db.Timestamptz(6)
+  paidAt            DateTime?           @map("paid_at") @db.Timestamptz(6)
+  metadataJson      Json                @default("{}") @map("metadata_json")
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company      Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  subscription TenantSubscription?  @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  transactions PaymentTransaction[]
+
+  @@index([companyId, createdAt(sort: Desc)], map: "idx_billing_invoices_company_created")
+  @@map("billing_invoices")
+}
+
+model PaymentTransaction {
+  id                String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String              @map("company_id") @db.Uuid
+  invoiceId         String?             @map("invoice_id") @db.Uuid
+  subscriptionId    String?             @map("subscription_id") @db.Uuid
+  providerMode      BillingProviderMode @default(SIMULATED) @map("provider_mode")
+  idempotencyKey    String              @map("idempotency_key") @db.VarChar(160)
+  externalPaymentId String?             @map("external_payment_id") @db.VarChar(160)
+  amountMinor       Int                 @map("amount_minor")
+  currency          String              @default("INR") @db.VarChar(8)
+  status            PaymentStatus       @default(PENDING)
+  failureReason     String?             @map("failure_reason") @db.VarChar(300)
+  paidAt            DateTime?           @map("paid_at") @db.Timestamptz(6)
+  metadataJson      Json                @default("{}") @map("metadata_json")
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company      Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice      BillingInvoice?     @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  subscription TenantSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  refunds      BillingRefund[]
+
+  @@unique([companyId, idempotencyKey], map: "uq_payment_transactions_company_idempotency")
+  @@index([companyId, createdAt(sort: Desc)], map: "idx_payment_transactions_company_created")
+  @@map("payment_transactions")
+}
+
+model BillingRefund {
+  id                   String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId            String       @map("company_id") @db.Uuid
+  paymentTransactionId String       @map("payment_transaction_id") @db.Uuid
+  amountMinor          Int          @map("amount_minor")
+  currency             String       @default("INR") @db.VarChar(8)
+  status               RefundStatus @default(PENDING)
+  reason               String?      @db.VarChar(240)
+  idempotencyKey       String       @map("idempotency_key") @db.VarChar(160)
+  externalRefundId     String?      @map("external_refund_id") @db.VarChar(160)
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company            Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  paymentTransaction PaymentTransaction @relation(fields: [paymentTransactionId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, idempotencyKey], map: "uq_billing_refunds_company_idempotency")
+  @@index([companyId, createdAt(sort: Desc)], map: "idx_billing_refunds_company_created")
+  @@map("billing_refunds")
+}
+
+model UsageMeterRecord {
+  id        String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId String               @map("company_id") @db.Uuid
+  channel   CommunicationChannel
+  usageDate DateTime             @map("usage_date") @db.Date
+  count     Int                  @default(0)
+  costMinor Int                  @default(0) @map("cost_minor")
+  currency  String               @default("INR") @db.VarChar(8)
+  updatedAt DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, channel, usageDate], map: "uq_usage_meter_company_channel_date")
+  @@index([companyId, usageDate(sort: Desc)], map: "idx_usage_meter_company_date")
+  @@map("usage_meter_records")
+}
+
+model CommunicationDlqItem {
+  id             String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String                 @map("company_id") @db.Uuid
+  channel        CommunicationChannel
+  targetAddress  String                 @map("target_address") @db.VarChar(255)
+  payloadJson    Json                   @default("{}") @map("payload_json")
+  idempotencyKey String?                @map("idempotency_key") @db.VarChar(160)
+  retryCount     Int                    @default(0) @map("retry_count")
+  maxRetries     Int                    @default(3) @map("max_retries")
+  status         CommunicationDlqStatus @default(PENDING)
+  lastError      String?                @map("last_error")
+  nextRetryAt    DateTime?              @map("next_retry_at") @db.Timestamptz(6)
+  resolvedAt     DateTime?              @map("resolved_at") @db.Timestamptz(6)
+  createdAt      DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, status, createdAt(sort: Desc)], map: "idx_comms_dlq_company_status")
+  @@map("communication_dlq_items")
 }

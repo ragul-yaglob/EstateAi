@@ -35,13 +35,19 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     task_track_started=True,
+    task_acks_late=True,
     worker_prefetch_multiplier=1,
+    broker_connection_retry_on_startup=True,
+    broker_connection_max_retries=10,
+    worker_cancel_long_running_tasks_on_connection_loss=True,
     task_routes={
         "estateai.ml.predict": {"queue": "ml_predict"},
         "estateai.ml.embed": {"queue": "ml_embed"},
         "estateai.ml.train": {"queue": "ml_train"},
+        "estateai.comms.dispatch_outbound": {"queue": "comms_outbound"},
+        "estateai.comms.dead_letter": {"queue": "comms_dlq"},
     },
-    imports=("app.worker.ml_tasks",),
+    imports=("app.worker.ml_tasks", "app.worker.comms_tasks"),
     beat_schedule={
         "dispatch-due-workflows-every-30s": {
             "task": "estateai.workflows.dispatch_due",
@@ -50,6 +56,10 @@ celery_app.conf.update(
         "workflow-worker-heartbeat-every-30s": {
             "task": "estateai.workflows.heartbeat",
             "schedule": 30.0,
+        },
+        "cleanup-expired-voice-recordings-daily": {
+            "task": "estateai.voice.cleanup_recordings",
+            "schedule": 86400.0,
         },
     },
 )

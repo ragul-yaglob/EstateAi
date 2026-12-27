@@ -8,7 +8,8 @@ import { ErrorBanner } from "@/components/patterns/error-banner";
 import { cookies } from "next/headers";
 import { resolveSelectedTenant, TENANT_SELECTION_COOKIE } from "@/server/services/tenant-context.service";
 import { TenantSelector } from "@/components/tenant/tenant-selector";
-import { getBillingOverview } from "@/server/services/billing.service";
+import { getBillingOverview, getTenantBillingDetails } from "@/server/services/billing.service";
+import { getProviderHealthAndCircuitSummary } from "@/server/services/provider-infra.service";
 
 export const dynamic = "force-dynamic";
 
@@ -52,7 +53,11 @@ export default async function BillingPage({
     );
   }
 
-  const billing = await getBillingOverview(ctx, companyId);
+  const [billing, billingDetails, usageSummary] = await Promise.all([
+    getBillingOverview(ctx, companyId),
+    getTenantBillingDetails(ctx, companyId).catch(() => null),
+    getProviderHealthAndCircuitSummary(ctx, companyId).catch(() => null),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -139,12 +144,65 @@ export default async function BillingPage({
       </Panel>
 
       <Panel>
-        <PanelHeader><PanelTitle>External Payment-Provider Subscription</PanelTitle></PanelHeader>
-        <PanelContent className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-          <div><p className="text-slate-500">Subscription status</p><p className="mt-1">Not configured</p></div>
-          <div><p className="text-slate-500">Invoices / payment history</p><p className="mt-1">Not configured</p></div>
-          <div><p className="text-slate-500">Renewal date</p><p className="mt-1">Not configured</p></div>
-          <div><p className="text-slate-500">Billing amount</p><p className="mt-1">Not configured</p></div>
+        <PanelHeader><PanelTitle>Subscription, Invoices &amp; Channel Quotas</PanelTitle></PanelHeader>
+        <PanelContent className="space-y-4 text-xs">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <p className="text-slate-500">Subscription status</p>
+              <p className="mt-1 font-medium text-slate-800">
+                {billingDetails?.subscription?.status ?? "SIMULATED / Not configured"}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500">Provider mode</p>
+              <p className="mt-1 font-medium text-slate-800">
+                {billingDetails?.subscription?.providerMode ?? "SIMULATED"}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500">Invoices recorded</p>
+              <p className="mt-1 font-medium text-slate-800">
+                {billingDetails ? billingDetails.invoices.length : "Pending migration 0018"}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500">Renewal / Period End</p>
+              <p className="mt-1 font-medium text-slate-800">
+                {billingDetails?.subscription?.currentPeriodEnd
+                  ? new Date(billingDetails.subscription.currentPeriodEnd).toISOString().slice(0, 10)
+                  : "Not configured"}
+              </p>
+            </div>
+          </div>
+
+          {billingDetails && billingDetails.invoices.length > 0 && (
+            <div className="space-y-2">
+              <p className="font-medium text-slate-800">Recent Invoices</p>
+              <div className="grid gap-2">
+                {billingDetails.invoices.slice(0, 5).map((inv) => (
+                  <div key={inv.id} className="flex items-center justify-between rounded border border-slate-200 px-3 py-2">
+                    <span className="font-mono text-slate-700">{inv.invoiceNumber}</span>
+                    <span className="text-slate-600">
+                      {(inv.amountPaidMinor / 100).toFixed(2)} {inv.currency} · {inv.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {usageSummary && (
+            <div className="grid gap-3 sm:grid-cols-3">
+              {usageSummary.channels.map((ch) => (
+                <div key={ch.channel} className="rounded border border-slate-200 p-3">
+                  <p className="font-medium text-slate-800">{ch.channel} Daily Usage</p>
+                  <p className="mt-1 text-slate-600">
+                    {ch.todayCount} / {ch.dailyQuota} · {(ch.todayCostMinor / 100).toFixed(2)} {ch.currency}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </PanelContent>
       </Panel>
     </div>

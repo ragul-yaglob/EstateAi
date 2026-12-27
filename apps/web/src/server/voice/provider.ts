@@ -156,3 +156,99 @@ export function createVoiceProvider(
   }
   return new SimulatedVoiceProvider();
 }
+
+export interface ExotelCallStatusPayload {
+  companyId?: string;
+  callSid: string;
+  direction?: "INBOUND" | "OUTBOUND";
+  fromNumber?: string;
+  toNumber?: string;
+  status: "initiated" | "in-progress" | "answered" | "completed" | "no-answer" | "failed";
+  durationSeconds?: number;
+  recordingUrl?: string;
+  costMinor?: number;
+}
+
+/**
+ * Exotel telephony provider adapter.
+ * Remains locked/disabled by default unless ENABLE_LIVE_VOICE="true" and explicit
+ * tenant credentials are approved.
+ */
+export class ExotelVoiceProvider implements VoiceProviderAdapter {
+  public readonly mode = "THUNAIVI" as const;
+  public readonly isEnabled: boolean;
+  public readonly supportsLiveTransfer = false;
+  private readonly accountSid: string;
+  private readonly apiKey: string;
+  private readonly callerId: string;
+
+  constructor(params: { accountSid: string; apiKey: string; callerId: string; liveEnabled?: boolean }) {
+    this.accountSid = params.accountSid;
+    this.apiKey = params.apiKey;
+    this.callerId = params.callerId;
+    this.isEnabled = Boolean(params.liveEnabled && process.env.ENABLE_LIVE_VOICE === "true");
+  }
+
+  async initiateOutboundCall(params: {
+    toNumber: string;
+    fromNumber?: string | null;
+    language: string;
+  }): Promise<VoiceCallInitResult> {
+    if (!this.isEnabled) {
+      return {
+        ok: false,
+        status: "FAILED",
+        errorMessage: "Exotel live voice adapter is disabled by default until approved.",
+      };
+    }
+    return {
+      ok: false,
+      status: "FAILED",
+      errorMessage: `Exotel outbound call (${this.accountSid} -> ${params.toNumber}) requires live gateway activation.`,
+    };
+  }
+
+  async transferCall(): Promise<VoiceTransferResult> {
+    return { supported: false, transferred: false, detail: "Exotel live transfer disabled." };
+  }
+
+  async testConnection(): Promise<{ ok: boolean; detail: string }> {
+    return {
+      ok: this.isEnabled && Boolean(this.apiKey && this.callerId),
+      detail: this.isEnabled
+        ? "Exotel adapter ready."
+        : "Exotel adapter configured in locked/disabled safety mode.",
+    };
+  }
+
+  async fetchRecordingMetadata(recordingUrl: string): Promise<{ ok: boolean; storageKey?: string; detail: string }> {
+    if (!recordingUrl.startsWith("https://")) {
+      return { ok: false, detail: "Recording URL must use HTTPS." };
+    }
+    return {
+      ok: true,
+      storageKey: `voice/exotel/${crypto.createHash("sha256").update(recordingUrl).digest("hex").slice(0, 24)}`,
+      detail: "Recording reference validated for tenant retention storage.",
+    };
+  }
+}
+
+export function verifyExotelWebhookSignature(params: {
+  rawBody: string;
+  signatureHeader: string | null;
+  webhookSecret: string;
+}): boolean {
+  if (!params.signatureHeader || !params.webhookSecret) {
+    return false;
+  }
+  const expected = crypto
+    .createHmac("sha256", params.webhookSecret)
+    .update(params.rawBody)
+    .digest("hex");
+  const providedBuf = Buffer.from(params.signatureHeader.trim(), "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (providedBuf.length === 0 || providedBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}

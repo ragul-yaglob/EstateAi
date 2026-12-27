@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
-import { decryptSecret } from "@/server/security/crypto";
+import { decryptSecret, encryptSecret } from "@/server/security/crypto";
 import { hasHeaderInjection } from "@/server/validation/email";
 import type { EmailProviderMode } from "@/lib/email-constants";
 
@@ -453,4 +453,161 @@ export function createEmailProvider(
     return new MicrosoftGraphEmailProvider(creds.oauthAccessToken);
   }
   return new SimulatedEmailProvider();
+}
+
+export class ResendEmailProvider implements EmailProviderAdapter {
+  public readonly mode = "SMTP" as const;
+  private readonly apiKey: string;
+
+  constructor(apiKey: string) {
+    this.apiKey = apiKey;
+  }
+
+  async sendEmail(payload: EmailSendPayload): Promise<EmailProviderSendResult> {
+    assertSafeEmailHeaders(payload);
+    if (!this.apiKey) {
+      return { ok: false, status: "FAILED", errorMessage: "Resend API key not configured." };
+    }
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: payload.fromName ? `${payload.fromName} <${payload.fromEmail}>` : payload.fromEmail,
+        to: [payload.toEmail],
+        subject: payload.subject,
+        text: payload.bodyText,
+        ...(payload.htmlBody ? { html: payload.htmlBody } : {}),
+      }),
+      signal: AbortSignal.timeout(6000),
+    });
+    const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
+    if (res.ok && data.id) {
+      return { ok: true, providerMessageId: data.id, status: "SENT" };
+    }
+    return {
+      ok: false,
+      status: "FAILED",
+      errorMessage: data.message ?? `Resend HTTP ${res.status}`,
+    };
+  }
+
+  async testConnection(): Promise<{ ok: boolean; detail: string }> {
+    return { ok: Boolean(this.apiKey), detail: this.apiKey ? "Resend key present." : "Missing API key." };
+  }
+}
+
+export class SesEmailProvider implements EmailProviderAdapter {
+  public readonly mode = "SMTP" as const;
+  private readonly region: string;
+
+  constructor(region = "ap-south-1") {
+    this.region = region;
+  }
+
+  async sendEmail(payload: EmailSendPayload): Promise<EmailProviderSendResult> {
+    assertSafeEmailHeaders(payload);
+    return {
+      ok: false,
+      status: "FAILED",
+      errorMessage: `AWS SES (${this.region}) adapter requires explicit AWS credentials approval.`,
+    };
+  }
+
+  async testConnection(): Promise<{ ok: boolean; detail: string }> {
+    return { ok: false, detail: `AWS SES (${this.region}) disabled until credentials approved.` };
+  }
+}
+
+export async function refreshOAuthAccessToken(params: {
+  provider: "GMAIL_API" | "MICROSOFT_GRAPH";
+  refreshToken: string;
+  clientId: string;
+  clientSecret: string;
+  fetchFn?: typeof fetch;
+}): Promise<{ ok: boolean; encryptedCredentials?: string; expiresIn?: number; errorMessage?: string }> {
+  const tokenUrl =
+    params.provider === "GMAIL_API"
+      ? "https://oauth2.googleapis.com/token"
+      : "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+
+  const body = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: params.refreshToken,
+    client_id: params.clientId,
+    client_secret: params.clientSecret,
+  });
+
+  const requester = params.fetchFn ?? fetch;
+  try {
+    const res = await requester(tokenUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      signal: AbortSignal.timeout(6000),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      error_description?: string;
+    };
+    if (!res.ok || !data.access_token) {
+      return {
+        ok: false,
+        errorMessage: data.error_description ?? `OAuth token refresh HTTP ${res.status}`,
+      };
+    }
+
+    const encryptedCredentials = encryptSecret(
+      JSON.stringify({
+        oauthAccessToken: data.access_token,
+        oauthRefreshToken: data.refresh_token ?? params.refreshToken,
+      })
+    );
+    return { ok: true, encryptedCredentials, expiresIn: data.expires_in };
+  } catch (err) {
+    return {
+      ok: false,
+      errorMessage: err instanceof Error ? err.message : "OAuth refresh failed.",
+    };
+  }
+}
+
+/**
+ * Safe auth transactional email dispatch hook (invitation, verification, password reset).
+ * Defaults to SIMULATED / manual link-sharing unless an approved CONNECTED email adapter is passed.
+ */
+export async function dispatchTransactionalAuthEmail(params: {
+  kind: "INVITATION" | "PASSWORD_RESET" | "VERIFICATION";
+  toEmail: string;
+  subject: string;
+  bodyText: string;
+  adapter?: EmailProviderAdapter;
+}): Promise<{ mode: string; dispatched: boolean; providerMessageId?: string }> {
+  const adapter = params.adapter ?? new SimulatedEmailProvider();
+  if (adapter.mode === "SIMULATED") {
+    const simRes = await adapter.sendEmail({
+      fromEmail: "noreply@estateai.local",
+      toEmail: params.toEmail,
+      subject: params.subject,
+      bodyText: params.bodyText,
+      idempotencyKey: `auth_${params.kind}_${params.toEmail}`,
+    });
+    return { mode: "SIMULATED", dispatched: false, providerMessageId: simRes.providerMessageId };
+  }
+
+  const res = await adapter.sendEmail({
+    fromEmail: "noreply@estateai.local",
+    toEmail: params.toEmail,
+    subject: params.subject,
+    bodyText: params.bodyText,
+  });
+  return {
+    mode: adapter.mode,
+    dispatched: res.ok,
+    providerMessageId: res.providerMessageId,
+  };
 }

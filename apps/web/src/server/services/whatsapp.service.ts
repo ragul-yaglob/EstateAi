@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma, runInTenantTransaction } from "@/server/db/prisma";
 import { ServiceError } from "@/server/http/api-response";
 import { encryptSecret } from "@/server/security/crypto";
+import { withWebhookIntegrationLookup } from "@/server/security/webhook-security";
 import {
   AuthContext,
   AuthorizationError,
@@ -87,10 +88,12 @@ export async function verifyWebhookChallenge(params: {
     return params.challenge;
   }
 
-  const integrations = await prisma.integration.findMany({
-    where: { channel: "WHATSAPP", credentialsEnc: { not: null } },
-    select: { credentialsEnc: true },
-  });
+  const integrations = await withWebhookIntegrationLookup((tx) =>
+    tx.integration.findMany({
+      where: { channel: "WHATSAPP", credentialsEnc: { not: null } },
+      select: { credentialsEnc: true },
+    })
+  );
 
   for (const integ of integrations) {
     const creds = parseIntegrationCredentials(integ.credentialsEnc);
@@ -1449,10 +1452,12 @@ export async function ingestSignedMetaWebhook(rawBody: string, signatureHeader: 
     );
   }
 
-  const integration = await prisma.integration.findFirst({
-    where: { channel: "WHATSAPP", phoneNumberId: normalized.phoneNumberId },
-    include: { company: { select: { id: true, name: true, status: true } } },
-  });
+  const integration = await withWebhookIntegrationLookup((tx) =>
+    tx.integration.findFirst({
+      where: { channel: "WHATSAPP", phoneNumberId: normalized.phoneNumberId },
+      include: { company: { select: { id: true, name: true, status: true } } },
+    })
+  );
 
   if (!integration || integration.company.status === "SUSPENDED") {
     throw new ServiceError(

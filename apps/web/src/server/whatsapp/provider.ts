@@ -16,6 +16,14 @@ export interface WhatsAppReconcileResult {
   detail: string;
 }
 
+export interface WhatsAppMediaResult {
+  ok: boolean;
+  mediaId?: string;
+  mimeType?: string;
+  url?: string;
+  errorMessage?: string;
+}
+
 export interface WhatsAppProviderAdapter {
   readonly mode: "SIMULATED" | "CLOUD_API";
   sendTextMessage(params: { to: string; body: string; idempotencyKey?: string }): Promise<ProviderSendResult>;
@@ -27,6 +35,15 @@ export interface WhatsAppProviderAdapter {
     variables?: string[];
     idempotencyKey?: string;
   }): Promise<ProviderSendResult>;
+  sendMediaMessage?(params: {
+    to: string;
+    mediaType: "image" | "document" | "audio";
+    mediaIdOrUrl: string;
+    caption?: string;
+    idempotencyKey?: string;
+  }): Promise<ProviderSendResult>;
+  uploadMedia?(params: { mimeType: string; sizeBytes: number; filename: string }): Promise<WhatsAppMediaResult>;
+  downloadMediaMeta?(mediaId: string): Promise<WhatsAppMediaResult>;
   reconcileByIdempotencyKey?(idempotencyKey: string): Promise<WhatsAppReconcileResult>;
 }
 
@@ -88,6 +105,50 @@ export class SimulatedWhatsAppProvider implements WhatsAppProviderAdapter {
       resolved: true,
       delivered: false,
       detail: `Simulated WhatsApp adapter verified key=${idempotencyKey} is safe for controlled reconciliation.`,
+    };
+  }
+
+  async sendMediaMessage(params: {
+    to: string;
+    mediaType: "image" | "document" | "audio";
+    mediaIdOrUrl: string;
+    caption?: string;
+    idempotencyKey?: string;
+  }): Promise<ProviderSendResult> {
+    if (!params.to || !params.mediaIdOrUrl) {
+      return { ok: false, status: "FAILED", errorMessage: "Missing recipient or media reference." };
+    }
+    const suffix = params.idempotencyKey
+      ? crypto.createHash("sha256").update(params.idempotencyKey).digest("hex").slice(0, 16)
+      : crypto.randomBytes(10).toString("hex");
+    return {
+      ok: true,
+      providerMessageId: `wamid.sim_media_${suffix}`,
+      status: "SENT",
+    };
+  }
+
+  async uploadMedia(params: {
+    mimeType: string;
+    sizeBytes: number;
+    filename: string;
+  }): Promise<WhatsAppMediaResult> {
+    if (params.sizeBytes <= 0 || params.sizeBytes > 16 * 1024 * 1024) {
+      return { ok: false, errorMessage: "Media size must be between 1 byte and 16 MB." };
+    }
+    return {
+      ok: true,
+      mediaId: `sim_media_${crypto.randomBytes(8).toString("hex")}`,
+      mimeType: params.mimeType,
+    };
+  }
+
+  async downloadMediaMeta(mediaId: string): Promise<WhatsAppMediaResult> {
+    return {
+      ok: true,
+      mediaId,
+      mimeType: "application/octet-stream",
+      url: `simulated://whatsapp-media/${encodeURIComponent(mediaId)}`,
     };
   }
 }
@@ -186,6 +247,59 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProviderAdapter {
         ...(components ? { components } : {}),
       },
     });
+  }
+
+  async sendMediaMessage(params: {
+    to: string;
+    mediaType: "image" | "document" | "audio";
+    mediaIdOrUrl: string;
+    caption?: string;
+  }): Promise<ProviderSendResult> {
+    const isUrl = /^https:\/\//i.test(params.mediaIdOrUrl);
+    return this.postMessagesPayload({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: params.to.replace(/[^\d]/g, ""),
+      type: params.mediaType,
+      [params.mediaType]: {
+        ...(isUrl ? { link: params.mediaIdOrUrl } : { id: params.mediaIdOrUrl }),
+        ...(params.caption && params.mediaType !== "audio" ? { caption: params.caption } : {}),
+      },
+    });
+  }
+
+  async downloadMediaMeta(mediaId: string): Promise<WhatsAppMediaResult> {
+    const endpoint = `https://graph.facebook.com/${this.apiVersion}/${encodeURIComponent(mediaId)}`;
+    try {
+      const res = await fetch(endpoint, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${this.accessToken}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        mime_type?: string;
+        url?: string;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.url) {
+        return { ok: false, errorMessage: data.error?.message ?? `Meta media lookup HTTP ${res.status}` };
+      }
+      return { ok: true, mediaId: data.id ?? mediaId, mimeType: data.mime_type, url: data.url };
+    } catch (err) {
+      return {
+        ok: false,
+        errorMessage: err instanceof Error ? err.message : "Failed to fetch Meta media metadata.",
+      };
+    }
+  }
+
+  async reconcileByIdempotencyKey(idempotencyKey: string): Promise<WhatsAppReconcileResult> {
+    return {
+      resolved: false,
+      delivered: false,
+      detail: `Meta Cloud API requires webhook status confirmation for key=${idempotencyKey}.`,
+    };
   }
 }
 

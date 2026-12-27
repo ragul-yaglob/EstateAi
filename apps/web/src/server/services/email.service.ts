@@ -1,9 +1,13 @@
 import crypto from "node:crypto";
 import { EmailCampaignStatus, Prisma, TemplateStatus } from "@prisma/client";
-import { prisma, runInTenantTransaction } from "@/server/db/prisma";
+import { runInTenantTransaction } from "@/server/db/prisma";
 import { getServerEnv } from "@/lib/env";
 import { ServiceError } from "@/server/http/api-response";
 import { encryptSecret } from "@/server/security/crypto";
+import {
+  assertValidWebhookTimestamp,
+  withWebhookIntegrationLookup,
+} from "@/server/security/webhook-security";
 import {
   AuthContext,
   AuthorizationError,
@@ -1938,7 +1942,7 @@ export interface NormalizedEmailWebhookPayload {
         kind: "STATUS";
         externalEventId: string;
         providerMessageId: string;
-        status: "delivered" | "opened" | "clicked" | "bounced" | "failed";
+        status: "delivered" | "opened" | "clicked" | "bounced" | "complained" | "failed";
         errorMessage?: string;
       }
   >;
@@ -2020,35 +2024,43 @@ export async function processNormalizedEmailEvents(params: {
             where: { id: log.id },
             data: { status: "CLICKED", clickedAt: now },
           });
-        } else if (evt.status === "bounced") {
+        } else if (evt.status === "bounced" || evt.status === "complained") {
+          const isComplaint = evt.status === "complained";
           await tx.communicationLog.update({
             where: { id: log.id },
             data: {
               status: "BOUNCED",
               bouncedAt: now,
-              errorMessage: evt.errorMessage ?? "Hard bounce reported by mail provider",
+              errorMessage:
+                evt.errorMessage ??
+                (isComplaint
+                  ? "Spam complaint reported by mail provider"
+                  : "Hard bounce reported by mail provider"),
             },
           });
           if (log.toEmail) {
             const addr = normalizeEmail(log.toEmail);
+            const reason = isComplaint ? "COMPLAINT" : "HARD_BOUNCE";
             await tx.emailSuppression.upsert({
               where: { companyId_email: { companyId, email: addr } },
               create: {
                 companyId,
                 email: addr,
-                reason: "HARD_BOUNCE",
+                reason,
                 source: "provider_webhook",
                 leadId: log.leadId,
               },
-              update: { reason: "HARD_BOUNCE", source: "provider_webhook" },
+              update: { reason, source: "provider_webhook" },
             });
             if (log.leadId) {
               await tx.leadActivity.create({
                 data: {
                   companyId,
                   leadId: log.leadId,
-                  activityType: "EMAIL_BOUNCED",
-                  summary: `Email bounced (${addr}): ${evt.errorMessage ?? "Hard bounce"}`,
+                  activityType: isComplaint ? "EMAIL_UNSUBSCRIBE" : "EMAIL_BOUNCED",
+                  summary: isComplaint
+                    ? `Email spam complaint suppressed (${addr})`
+                    : `Email bounced (${addr}): ${evt.errorMessage ?? "Hard bounce"}`,
                 },
               });
             }
@@ -2427,8 +2439,13 @@ export async function processNormalizedEmailEvents(params: {
 export async function ingestSignedEmailWebhook(
   rawBody: string,
   signatureHeader: string | null,
-  companyIdQuery?: string
+  companyIdQuery?: string,
+  timestampHeader?: string | null
 ) {
+  if (timestampHeader !== undefined && timestampHeader !== null) {
+    assertValidWebhookTimestamp(timestampHeader);
+  }
+
   let parsed: NormalizedEmailWebhookPayload;
   try {
     parsed = JSON.parse(rawBody) as NormalizedEmailWebhookPayload;
@@ -2441,12 +2458,14 @@ export async function ingestSignedEmailWebhook(
     throw new ServiceError("MISSING_TENANT_CONTEXT", "Webhook payload must identify companyId.", 400);
   }
 
-  const integration = await prisma.integration.findFirst({
-    where: { companyId, channel: "EMAIL" },
-    include: { company: { select: { id: true, name: true } } },
-  });
-  if (!integration) {
-    throw new ServiceError("UNKNOWN_EMAIL_WEBHOOK", "Email integration not configured for tenant.", 404);
+  const integration = await withWebhookIntegrationLookup((tx) =>
+    tx.integration.findFirst({
+      where: { companyId, channel: "EMAIL" },
+      include: { company: { select: { id: true, name: true, status: true } } },
+    })
+  );
+  if (!integration || integration.company.status === "SUSPENDED") {
+    throw new ServiceError("UNKNOWN_EMAIL_WEBHOOK", "Email integration not configured for active tenant.", 404);
   }
 
   const creds = parseEmailCredentials(integration.credentialsEnc);
