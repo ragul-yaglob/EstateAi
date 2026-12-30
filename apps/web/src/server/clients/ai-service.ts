@@ -8,7 +8,14 @@ export interface AiHealthResult {
 }
 
 export async function checkAiServiceHealth(): Promise<AiHealthResult> {
-  const { AI_SERVICE_URL } = getServerEnv();
+  const { AI_SERVICE_URL, AI_FALLBACK_MODE } = getServerEnv();
+  if (AI_FALLBACK_MODE === "deterministic" || AI_SERVICE_URL === "disabled") {
+    return {
+      reachable: false,
+      status: "deterministic_fallback",
+      details: { mode: "DETERMINISTIC_V1" },
+    };
+  }
   try {
     const response = await fetch(`${AI_SERVICE_URL}/ready`, {
       method: "GET",

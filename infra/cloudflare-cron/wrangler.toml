@@ -1,0 +1,6 @@
+name = "estateai-cron-dispatcher"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[triggers]
+crons = ["*/5 * * * *", "0 2 * * *"]

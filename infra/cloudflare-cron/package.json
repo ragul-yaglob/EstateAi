@@ -1,0 +1,5 @@
+{
+  "name": "@estateai/cloudflare-cron",
+  "private": true,
+  "type": "module"
+}

@@ -1,6 +1,5 @@
-import net from "node:net";
-import { getServerEnv } from "@/lib/env";
 import { runInTenantTransaction } from "@/server/db/prisma";
+import { readRedisKeyTls } from "@/server/security/redis-client";
 
 export const WORKFLOW_WORKER_HEARTBEAT_KEY = "estateai:workflow_worker:heartbeat";
 
@@ -12,97 +11,15 @@ export interface WorkerHeartbeatPayload {
   lastDispatch?: Record<string, unknown> | null;
 }
 
-function parseRedisUrl(rawUrl: string): { host: string; port: number; password?: string; db: number } {
-  try {
-    const parsed = new URL(rawUrl);
-    const dbNum = Number(parsed.pathname.replace("/", "") || "0");
-    return {
-      host: parsed.hostname || "127.0.0.1",
-      port: Number(parsed.port || 6380),
-      password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-      db: Number.isFinite(dbNum) ? dbNum : 0,
-    };
-  } catch {
-    return { host: "127.0.0.1", port: 6380, db: 0 };
-  }
-}
-
-function encodeRespCommand(args: string[]): string {
-  let cmd = `*${args.length}\r\n`;
-  for (const arg of args) {
-    const byteLen = Buffer.byteLength(arg, "utf8");
-    cmd += `$${byteLen}\r\n${arg}\r\n`;
-  }
-  return cmd;
-}
-
 /**
- * Lightweight zero-dependency RESP2 GET over TCP for checking Celery worker heartbeat in Redis.
+ * Lightweight zero-dependency RESP2 GET over TCP/TLS (`redis://` & `rediss://`)
+ * for checking Celery worker heartbeat in Redis.
  */
 export async function readRedisKey(key: string, timeoutMs = 1500): Promise<{
   connected: boolean;
   value: string | null;
 }> {
-  const { host, port, password, db } = parseRedisUrl(getServerEnv().REDIS_URL);
-
-  return new Promise((resolve) => {
-    const socket = net.createConnection({ host, port });
-    let buffer = "";
-    let settled = false;
-
-    const finish = (connected: boolean, value: string | null) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve({ connected, value });
-    };
-
-    const timer = setTimeout(() => finish(false, null), timeoutMs);
-
-    socket.on("error", () => {
-      clearTimeout(timer);
-      finish(false, null);
-    });
-
-    socket.on("connect", () => {
-      const cmds: string[] = [];
-      if (password) cmds.push(encodeRespCommand(["AUTH", password]));
-      if (db > 0) cmds.push(encodeRespCommand(["SELECT", String(db)]));
-      cmds.push(encodeRespCommand(["GET", key]));
-      cmds.push(encodeRespCommand(["QUIT"]));
-      socket.write(cmds.join(""));
-    });
-
-    socket.on("data", (chunk) => {
-      buffer += chunk.toString("utf8");
-      if (!buffer.includes("+OK\r\n") && buffer.length > 0 && !password && db === 0) {
-        // Check first reply directly
-      }
-      // Look for the GET response right before +OK\r\n from QUIT (or extract bulk string / nil)
-      const lines = buffer.split("\r\n");
-      const okPrefixCount = (password ? 1 : 0) + (db > 0 ? 1 : 0);
-      let idx = 0;
-      let skipped = 0;
-      while (idx < lines.length && skipped < okPrefixCount) {
-        if (lines[idx].startsWith("+")) skipped++;
-        idx++;
-      }
-      if (idx < lines.length) {
-        const marker = lines[idx];
-        if (marker === "$-1") {
-          clearTimeout(timer);
-          finish(true, null);
-        } else if (marker?.startsWith("$") && idx + 1 < lines.length) {
-          const expectedLen = Number(marker.slice(1));
-          const val = lines[idx + 1] ?? "";
-          if (Buffer.byteLength(val, "utf8") >= expectedLen) {
-            clearTimeout(timer);
-            finish(true, val);
-          }
-        }
-      }
-    });
-  });
+  return readRedisKeyTls(key, timeoutMs);
 }
 
 export async function getWorkflowWorkerHealth(companyId: string | null, isSuperAdmin: boolean) {

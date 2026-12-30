@@ -24,10 +24,18 @@ const serverEnvSchema = z.object({
       (v) => v === undefined || /^[0-9a-fA-F]{64}$/.test(v),
       "ENCRYPTION_MASTER_KEY_PREVIOUS must be a 64-char hex string (32 bytes)"
     ),
-  AI_SERVICE_URL: z.string().url().default("http://localhost:8000"),
+  AI_SERVICE_URL: z
+    .string()
+    .default("http://localhost:8000")
+    .refine(
+      (v) => v === "disabled" || z.string().url().safeParse(v).success,
+      "AI_SERVICE_URL must be a valid URL or 'disabled'"
+    ),
+  AI_FALLBACK_MODE: z.enum(["auto", "deterministic"]).default("auto"),
   NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
   REDIS_URL: z.string().default("redis://localhost:6380/0"),
   TRUSTED_PROXY_IPS: z.string().default(""),
+  DISABLE_PUBLIC_REGISTRATION: z.enum(["true", "false"]).default("false"),
 });
 
 const DEFAULT_ENCRYPTION_MASTER_KEY =

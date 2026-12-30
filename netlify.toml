@@ -1,0 +1,14 @@
+[build]
+  base = "apps/web"
+  command = "npx prisma generate && npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
+
+[functions]
+  node_bundler = "nft"
+  included_files = ["node_modules/.prisma/client/**", "prisma/schema.prisma"]

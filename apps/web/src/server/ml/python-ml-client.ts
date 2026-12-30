@@ -139,6 +139,11 @@ async function signedMlRequest<TSchema extends z.ZodTypeAny>(params: {
   schema: TSchema;
   timeoutMs: number;
 }): Promise<{ ok: true; data: z.output<TSchema> } | { ok: false; error: string }> {
+  const env = getServerEnv();
+  if (env.AI_FALLBACK_MODE === "deterministic" || env.AI_SERVICE_URL === "disabled") {
+    return { ok: false, error: "AI_CLOUD_DETERMINISTIC_FALLBACK" };
+  }
+
   const body = params.method === "GET" ? "" : JSON.stringify(params.payload ?? {});
   const { timestamp, signature } = signInternalServiceRequest(params.companyId, body);
   try {

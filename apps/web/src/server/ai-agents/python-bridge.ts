@@ -161,6 +161,11 @@ async function signedAiRequest<T>(params: {
   timeoutMs?: number;
   maxAttempts?: number;
 }): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+  const env = getServerEnv();
+  if (env.AI_FALLBACK_MODE === "deterministic" || env.AI_SERVICE_URL === "disabled") {
+    return { ok: false, error: "AI_CLOUD_DETERMINISTIC_FALLBACK" };
+  }
+
   const rawBody = params.method === "GET" ? "" : JSON.stringify(params.payload ?? {});
   const maxAttempts = params.maxAttempts ?? 2;
   const timeoutMs = params.timeoutMs ?? 12_000;

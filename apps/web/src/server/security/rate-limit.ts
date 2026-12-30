@@ -1,85 +1,14 @@
 import crypto from "node:crypto";
-import net from "node:net";
-import tls from "node:tls";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerEnv } from "@/lib/env";
 import { apiError } from "@/server/http/api-response";
+import {
+  incrementRedisFixedWindow,
+  parseRedisUrlTarget,
+  type RedisTarget,
+} from "@/server/security/redis-client";
 
-export interface RedisTarget {
-  protocol: "redis:" | "rediss:";
-  host: string;
-  port: number;
-  username?: string;
-  password?: string;
-  db: number;
-}
-
-const MAX_LOCAL_RATE_LIMIT_ENTRIES = 10_000;
-const localRateLimitStore = new Map<string, { count: number; expiresAt: number }>();
-
-export function resetLocalRateLimitFallbackForTest(): void {
-  localRateLimitStore.clear();
-}
-
-export function getLocalRateLimitFallbackSizeForTest(): number {
-  return localRateLimitStore.size;
-}
-
-/**
- * Bounded per-instance in-memory fixed-window counter used when Redis is
- * unavailable, times out, or rejects a command.
- */
-export function incrementLocalFallback(key: string, windowSeconds: number): number {
-  const now = Date.now();
-  const existing = localRateLimitStore.get(key);
-  if (existing && existing.expiresAt > now) {
-    existing.count += 1;
-    return existing.count;
-  }
-
-  if (existing) {
-    localRateLimitStore.delete(key);
-  }
-
-  if (localRateLimitStore.size >= MAX_LOCAL_RATE_LIMIT_ENTRIES) {
-    for (const [entryKey, entryVal] of localRateLimitStore) {
-      if (entryVal.expiresAt <= now) {
-        localRateLimitStore.delete(entryKey);
-      }
-      if (localRateLimitStore.size < MAX_LOCAL_RATE_LIMIT_ENTRIES) {
-        break;
-      }
-    }
-    if (localRateLimitStore.size >= MAX_LOCAL_RATE_LIMIT_ENTRIES) {
-      const oldestKey = localRateLimitStore.keys().next().value;
-      if (oldestKey !== undefined) {
-        localRateLimitStore.delete(oldestKey);
-      }
-    }
-  }
-
-  const expiresAt = now + windowSeconds * 1000;
-  localRateLimitStore.set(key, { count: 1, expiresAt });
-  return 1;
-}
-
-export function parseRedisUrlTarget(rawUrl: string): RedisTarget {
-  try {
-    const parsed = new URL(rawUrl);
-    const protocol = parsed.protocol === "rediss:" ? "rediss:" : "redis:";
-    const dbNum = Number(parsed.pathname.replace("/", "") || "0");
-    return {
-      protocol,
-      host: parsed.hostname || "127.0.0.1",
-      port: Number(parsed.port || (protocol === "rediss:" ? 6380 : 6379)),
-      username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
-      password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-      db: Number.isFinite(dbNum) && dbNum >= 0 ? dbNum : 0,
-    };
-  } catch {
-    return { protocol: "redis:", host: "127.0.0.1", port: 6380, db: 0 };
-  }
-}
+export { incrementRedisFixedWindow, parseRedisUrlTarget, type RedisTarget };
 
 /**
  * Extract the client IP safely without trusting client-spoofed forwarding headers.
@@ -148,90 +77,53 @@ export function extractTrustedClientIp(
   return null;
 }
 
-export async function incrementRedisFixedWindow(
-  key: string,
-  windowSeconds: number,
-  redisUrl?: string
-): Promise<number | null> {
-  const targetUrl =
-    redisUrl ??
-    (() => {
-      try {
-        return getServerEnv().REDIS_URL;
-      } catch {
-        return "redis://127.0.0.1:6380/0";
+const MAX_LOCAL_RATE_LIMIT_ENTRIES = 10_000;
+const localRateLimitStore = new Map<string, { count: number; expiresAt: number }>();
+
+export function resetLocalRateLimitFallbackForTest(): void {
+  localRateLimitStore.clear();
+}
+
+export function getLocalRateLimitFallbackSizeForTest(): number {
+  return localRateLimitStore.size;
+}
+
+/**
+ * Bounded per-instance in-memory fixed-window counter used when Redis is
+ * unavailable, times out, or rejects a command.
+ */
+export function incrementLocalFallback(key: string, windowSeconds: number): number {
+  const now = Date.now();
+  const existing = localRateLimitStore.get(key);
+  if (existing && existing.expiresAt > now) {
+    existing.count += 1;
+    return existing.count;
+  }
+
+  if (existing) {
+    localRateLimitStore.delete(key);
+  }
+
+  if (localRateLimitStore.size >= MAX_LOCAL_RATE_LIMIT_ENTRIES) {
+    for (const [entryKey, entryVal] of localRateLimitStore) {
+      if (entryVal.expiresAt <= now) {
+        localRateLimitStore.delete(entryKey);
       }
-    })();
-
-  const { protocol, host, port, username, password, db } = parseRedisUrlTarget(targetUrl);
-
-  return new Promise<number | null>((resolve) => {
-    const socket =
-      protocol === "rediss:"
-        ? tls.connect({ host, port, servername: host })
-        : net.createConnection({ host, port });
-
-    let settled = false;
-    let buf = "";
-    const expectedOkReplies = (password ? 1 : 0) + (db > 0 ? 1 : 0);
-
-    const done = (val: number | null) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(val);
-    };
-
-    const timer = setTimeout(() => done(null), 600);
-    socket.on("error", () => {
-      clearTimeout(timer);
-      done(null);
-    });
-
-    const sendPipeline = () => {
-      const cmd = (args: string[]) =>
-        `*${args.length}\r\n` +
-        args.map((a) => `$${Buffer.byteLength(a, "utf8")}\r\n${a}\r\n`).join("");
-
-      let pipeline = "";
-      if (password && username) {
-        pipeline += cmd(["AUTH", username, password]);
-      } else if (password) {
-        pipeline += cmd(["AUTH", password]);
+      if (localRateLimitStore.size < MAX_LOCAL_RATE_LIMIT_ENTRIES) {
+        break;
       }
-      if (db > 0) {
-        pipeline += cmd(["SELECT", String(db)]);
-      }
-      pipeline += cmd(["INCR", key]);
-      pipeline += cmd(["EXPIRE", key, String(windowSeconds)]);
-      socket.write(pipeline);
-    };
-
-    if (protocol === "rediss:") {
-      socket.on("secureConnect", sendPipeline);
-    } else {
-      socket.on("connect", sendPipeline);
     }
+    if (localRateLimitStore.size >= MAX_LOCAL_RATE_LIMIT_ENTRIES) {
+      const oldestKey = localRateLimitStore.keys().next().value;
+      if (oldestKey !== undefined) {
+        localRateLimitStore.delete(oldestKey);
+      }
+    }
+  }
 
-    socket.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      const lines = buf.split("\r\n");
-      if (lines.some((line) => line.startsWith("-"))) {
-        clearTimeout(timer);
-        done(null);
-        return;
-      }
-      const completeLines = lines.slice(0, -1);
-      if (completeLines.length > expectedOkReplies) {
-        const incrReply = completeLines[expectedOkReplies];
-        if (incrReply && incrReply.startsWith(":")) {
-          const parsed = Number(incrReply.slice(1));
-          clearTimeout(timer);
-          done(Number.isFinite(parsed) && parsed > 0 ? parsed : null);
-        }
-      }
-    });
-  });
+  const expiresAt = now + windowSeconds * 1000;
+  localRateLimitStore.set(key, { count: 1, expiresAt });
+  return 1;
 }
 
 export type RateLimitCounter = (

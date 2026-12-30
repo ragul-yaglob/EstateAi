@@ -1,6 +1,5 @@
-import net from "node:net";
 import { AiAgentType, AiKnowledgeSourceType, CommunicationChannel, Prisma } from "@prisma/client";
-import { getServerEnv } from "@/lib/env";
+import { incrementRedisFixedWindow } from "@/server/security/redis-client";
 import { runInTenantTransaction } from "@/server/db/prisma";
 import { ServiceError } from "@/server/http/api-response";
 import { AuthContext, assertSameTenant, requirePermission } from "@/server/security/rbac";
@@ -144,67 +143,14 @@ export const AGENT_DIRECTORY_CATALOG: AgentDirectoryDefinition[] = [
 
 const AGENT_PER_MINUTE_LIMIT = 30;
 
-function parseRedisTarget(rawUrl: string): { host: string; port: number; password?: string; db: number } {
-  try {
-    const parsed = new URL(rawUrl);
-    const dbNum = Number(parsed.pathname.replace("/", "") || "0");
-    return {
-      host: parsed.hostname || "127.0.0.1",
-      port: Number(parsed.port || 6380),
-      password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-      db: Number.isFinite(dbNum) ? dbNum : 0,
-    };
-  } catch {
-    return { host: "127.0.0.1", port: 6380, db: 0 };
-  }
-}
-
 /**
  * Per-tenant short-window Redis rate limiter (`estateai:ai_rl:{companyId}:{minute}`).
- * Fails open safely if Redis is temporarily unavailable in isolated unit tests.
+ * Supports both `redis://` and `rediss://` TLS, failing open safely if Redis is unavailable.
  */
 async function enforceTenantAiRateLimit(companyId: string): Promise<void> {
   const minuteBucket = Math.floor(Date.now() / 60_000);
   const rlKey = `estateai:ai_rl:${companyId}:${minuteBucket}`;
-  const { host, port, password, db } = parseRedisTarget(getServerEnv().REDIS_URL);
-
-  const count = await new Promise<number | null>((resolve) => {
-    const socket = net.createConnection({ host, port });
-    let settled = false;
-    let buf = "";
-
-    const done = (val: number | null) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(val);
-    };
-
-    const timer = setTimeout(() => done(null), 800);
-    socket.on("error", () => {
-      clearTimeout(timer);
-      done(null);
-    });
-    socket.on("connect", () => {
-      const cmd = (args: string[]) =>
-        `*${args.length}\r\n` +
-        args.map((a) => `$${Buffer.byteLength(a, "utf8")}\r\n${a}\r\n`).join("");
-      let pipeline = "";
-      if (password) pipeline += cmd(["AUTH", password]);
-      if (db > 0) pipeline += cmd(["SELECT", String(db)]);
-      pipeline += cmd(["INCR", rlKey]);
-      pipeline += cmd(["EXPIRE", rlKey, "90"]);
-      socket.write(pipeline);
-    });
-    socket.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      const intLine = buf.split("\r\n").find((line) => line.startsWith(":"));
-      if (intLine) {
-        clearTimeout(timer);
-        done(Number(intLine.slice(1)) || null);
-      }
-    });
-  });
+  const count = await incrementRedisFixedWindow(rlKey, 90, undefined, 800);
 
   if (count !== null && count > AGENT_PER_MINUTE_LIMIT) {
     throw new ServiceError(

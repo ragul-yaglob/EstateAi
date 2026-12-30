@@ -1,6 +1,5 @@
-import net from "node:net";
 import { CommunicationChannel, Prisma } from "@prisma/client";
-import { getServerEnv } from "@/lib/env";
+import { deleteRedisKeysTls } from "@/server/security/redis-client";
 import { runInTenantTransaction } from "@/server/db/prisma";
 import { writeAuditLog } from "@/server/services/audit.service";
 import { buildSanitizedAiAuditMetadata } from "@/server/ai-agents/pii";
@@ -21,33 +20,6 @@ export function buildCompanyRedisCheckpointPrefix(companyId: string): string {
   return `${AI_REDIS_CHECKPOINT_PREFIX}:${companyId}:*`;
 }
 
-function parseRedisUrl(rawUrl: string): { host: string; port: number; password?: string; db: number } {
-  try {
-    const parsed = new URL(rawUrl);
-    const dbNum = Number(parsed.pathname.replace("/", "") || "0");
-    return {
-      host: parsed.hostname || "127.0.0.1",
-      port: Number(parsed.port || 6380),
-      password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-      db: Number.isFinite(dbNum) ? dbNum : 0,
-    };
-  } catch {
-    return { host: "127.0.0.1", port: 6380, db: 0 };
-  }
-}
-
-function encodeResp(args: string[]): string {
-  let out = `*${args.length}\r\n`;
-  for (const arg of args) {
-    out += `$${Buffer.byteLength(arg, "utf8")}\r\n${arg}\r\n`;
-  }
-  return out;
-}
-
-/**
- * Deletes explicit tenant-bound checkpoint keys from Redis over RESP2.
- * Refuses any key outside `estateai:ai_ckpt:{companyId}:*` as a defense-in-depth safeguard.
- */
 export async function deleteTenantRedisKeys(
   companyId: string,
   keys: string[],
@@ -59,44 +31,8 @@ export async function deleteTenantRedisKeys(
     return { deleted: 0, attempted: 0 };
   }
 
-  const { host, port, password, db } = parseRedisUrl(getServerEnv().REDIS_URL);
-
-  return new Promise((resolve) => {
-    const socket = net.createConnection({ host, port });
-    let buffer = "";
-    let settled = false;
-
-    const finish = (deleted: number) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve({ deleted, attempted: scopedKeys.length });
-    };
-
-    const timer = setTimeout(() => finish(0), timeoutMs);
-    socket.on("error", () => {
-      clearTimeout(timer);
-      finish(0);
-    });
-
-    socket.on("connect", () => {
-      let pipeline = "";
-      if (password) pipeline += encodeResp(["AUTH", password]);
-      if (db > 0) pipeline += encodeResp(["SELECT", String(db)]);
-      pipeline += encodeResp(["DEL", ...scopedKeys]);
-      socket.write(pipeline);
-    });
-
-    socket.on("data", (chunk) => {
-      buffer += chunk.toString("utf8");
-      const lines = buffer.split("\r\n");
-      const delReply = lines.find((l) => l.startsWith(":"));
-      if (delReply) {
-        clearTimeout(timer);
-        finish(Number(delReply.slice(1)) || 0);
-      }
-    });
-  });
+  const deleted = await deleteRedisKeysTls(scopedKeys, timeoutMs);
+  return { deleted, attempted: scopedKeys.length };
 }
 
 /**

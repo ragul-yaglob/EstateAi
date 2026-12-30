@@ -864,6 +864,30 @@ DROP ROLE IF EXISTS estateai_app;
 - **Updated `infra/docker/env.production.example`:** Aligned template placeholders with DigitalOcean `BLR1` Managed Valkey (`25061`), `/opt/estateai/certs`, `TRUSTED_PROXY_IPS`, and managed LLM API endpoint (`SIMULATED` comms/payments preserved).
 - **Remaining Provisioning Prerequisites:** DigitalOcean Droplet & Managed Valkey creation, domain registration & DNS, Let's Encrypt TLS certs, managed LLM API credentials, and authorized `git push origin main`.
 
+### Phase 12 — Cloudflare Quick Tunnel Zero-Cost Public Demo Audit (READ-ONLY)
+
+- **Containers & Ports:** `estateai-prod-*` (`web`, `ai`, `worker-workflows`, `worker-ml`, `beat`) are `Exited (0)` (built prior to Phase 10–12 changes); `estateai-postgres` (`5432`) and `estateai-redis` (`6380`) are `Up (healthy)`; Ollama is listening on `127.0.0.1:11434`. Ports `3000`, `3100`, `8000` are closed.
+- **Public Exposure & Isolation (`PASS`):** `docker-compose.prod.yml` binds only `web` on `127.0.0.1:3100:3000`; FastAPI (`8000`), Redis (`6380`), and Supabase Mumbai (`5432`) are never exposed by a Quick Tunnel targeting `http://127.0.0.1:3100`.
+- **Auth, RLS & `NOBYPASSRLS` (`PASS`):** 5-role RBAC, `estateai_app` (`NOBYPASSRLS`), `0001`–`0018` `ENABLE + FORCE RLS`, `/api/v1/health` shallow liveness, gated `/api/v1/ready`, and `SIMULATED`-only comms/billing are active.
+- **WebSocket / SSE & CORS (`PASS`):** Zero `EventSource`, `WebSocket`, or permissive `Access-Control-Allow-Origin` headers in `apps/web/src`; standard HTTP/REST works cleanly over Cloudflare Quick Tunnel.
+- **Issues Requiring Action Before Tunnel Demo (`FIX REQUIRED` / `BLOCKER`):**
+  1. **BLOCKER:** `cloudflared` binary is not installed on Windows PATH.
+  2. **FIX REQUIRED:** Rebuild `estateai-prod` images (`--build`) so Phase 10–12 fixes (`WEB_APP_URL: http://web:3000`, auth rate limits, `/api/v1/ready`, `0018` billing/DLQ) are active instead of the stale Phase 8 images.
+  3. **FIX REQUIRED:** Set `TRUSTED_PROXY_IPS="*"` (or proxy subnet) for the demo so Quick Tunnel visitors do not share a single `ip:untrusted` rate-limit bucket, and optionally restart `web` with `NEXT_PUBLIC_APP_URL="https://<tunnel>.trycloudflare.com"` so `Secure` cookies, HSTS, and generated invite/reset links match the HTTPS tunnel URL.
+  4. **FIX REQUIRED (Operational Note):** `/register` (`POST /api/v1/auth/register`) is publicly accessible (rate-limited `10/15m`) while the temporary Quick Tunnel URL is active; shut down the tunnel immediately after the demo.
+
+### Phase 12 — ₹0/Month Zero-PC-Dependency Hosting Audit (READ-ONLY)
+
+- **Can Complete EstateAI Run 24/7 at ₹0/Month Without a PC or Credit Card?** **NO (Not in full 24/7 Celery + Ollama form).** A **demo/MVP subset** can run at ₹0/month with sleeping/rate-limit trade-offs, while continuous Celery workers/Beat and self-hosted `llama3.1:8b` Ollama **cannot** run reliably at ₹0/month without a credit card.
+- **Component-by-Component ₹0/Month Assessment:**
+  - **Next.js (`apps/web`):** **FITS FREE** on **Vercel Hobby** (`100 GB` bandwidth, `https://` included, non-commercial/hobby terms, serverless cold starts).
+  - **PostgreSQL + `pgvector`:** **FITS FREE** on existing **Supabase Free (Mumbai)** (`500 MB` DB, `5 GB` egress, pauses after 7 days inactivity, no PITR).
+  - **Redis (`rediss://`):** **PARTIAL FREE** on **Upstash Redis Free** (`256 MB`, `500k` commands/mo). Safe for Next.js auth/webhook rate limiting, **incompatible** with continuous Celery Beat/worker polling (would exhaust `500k` commands/mo quickly).
+  - **FastAPI + ML (`services/ai`):** **PARTIAL FREE** — `requirements-ml.txt` (`lightgbm`, `onnxruntime`, `fastembed`, `pandas`) exceeds `512 MB` free tiers (Render/Koyeb OOM). Fits **Hugging Face Spaces Free CPU** (`16 GB` RAM, sleeps after 48h idle, ephemeral disk) or Next.js runs in **`DETERMINISTIC_V1` fallback** when AI is unreachable.
+  - **Celery Workers & Beat:** **CANNOT RUN FREE** — no major no-card free host provides always-on background workers + Beat. Requires replacing Beat with a free external cron (`cron-job.org` / GitHub Actions) calling signed `/api/v1/workflows/internal/dispatch-due` and `/api/v1/voice/internal/cleanup-recordings`.
+  - **Ollama (`llama3.1:8b`):** **CANNOT RUN FREE** self-hosted (`>=16 GB` RAM always-on needed). Must use `DETERMINISTIC_V1` fallback or a rate-limited free LLM API (Groq / Gemini Free Tier).
+  - **Property Media (`BYTEA`) & Comms/Billing:** **FITS FREE** within Supabase `500 MB` limit and `SIMULATED` mode.
+
 ### Phase 12 — Authorized Supabase Inspection & Pre-Migration `pg_dump` Backup (`PASS`)
 
 - **Read-Only Supabase Mumbai Inspection (`DIRECT_URL`):**
@@ -876,3 +900,44 @@ DROP ROLE IF EXISTS estateai_app;
   - **SHA-256:** `65C5231E5807C633CE64FAC89B285A1761BCC13E4B5E9CA999210B71300315AA`
   - **`pg_restore --list`:** **PASS** (`1,159` TOC lines; confirmed `_prisma_migrations`, `leads`, `integrations`, and `public` schema objects present).
   - **Readiness for Migration Approval:** **READY** — verified pre-migration backup exists; migrations `0017`–`0018` remain unapplied pending explicit authorization.
+
+## Production Engineering — Phase 13: Zero-Cost Public Demo Deployment (READ-ONLY Audit)
+
+- **Phase 13 Status:** **AUDIT COMPLETE — IMPLEMENTATION NOT STARTED** (strictly read-only; no code, env, DB, container, or Git changes made beyond this audit record).
+- **Cloudflare Workers + OpenNext Compatibility (`apps/web`):** **INCOMPATIBLE / BLOCKED on Free Tier** without major refactoring due to: (1) `prisma-client-js` native Rust binary (`libquery_engine`) unsupported in V8 isolates, (2) `3 MB` compressed bundle limit & `10 ms` CPU limit (`scrypt` `N=16384` + Next.js 15 + 28 console pages + 130+ routes), and (3) `node:net`/`node:tls` raw socket usage in 5 server files (`rate-limit.ts`, `ai-agent.service.ts`, `memory-lifecycle.ts`, `worker-health.ts`, `email/provider.ts`).
+- **Commercial-Permitting ₹0/Month Provider Audit (No Credit Card):**
+  - **Netlify Free (Starter) — SELECTED PRIMARY:** Explicitly permits **commercial demo/startup use**, requires **no credit card**, enforces a **hard stop (`300` credits/month** shared across deploys/bandwidth/compute, pausing site cleanly with zero overage risk), runs **Node.js (`1024 MB` default RAM)** supporting Next.js 15 SSR/API routes, `prisma-client-js` (`6.19.3`), `scrypt`, `httpOnly`/`Secure` cookies, and Supabase Mumbai without 15-minute sleep delays.
+  - **Render Free (Web Service) — SECONDARY FALLBACK:** Requires **no credit card** (suspends on limit, zero overage risk), allows early MVP testing (though Render advises against live production), **but** limits instances to **`0.1 CPU / 512 MB RAM`** (tight for Next.js 15 + Prisma build/runtime; requires `output: "standalone"` + `--max-old-space-size=384`) and **spins down after 15 min inactivity** (`30–60s` cold start).
+  - **Excluded Providers:** **Vercel Hobby** (non-commercial restriction), **Koyeb Free** (now requires credit card / paid plan verification for new accounts), **Hugging Face Docker Spaces** (custom Docker Spaces now require `$9/mo` PRO).
+- **Updated ₹0/Month Commercial-Safe Architecture:**
+  - **Next.js Frontend + API (`apps/web`):** **Netlify Free (Starter)** (`₹0/mo`, `https://<site>.netlify.app`, `1024 MB` Node.js functions, commercial demo allowed).
+  - **PostgreSQL + `pgvector`:** Existing **Supabase Mumbai Free** (`0001`–`0018` applied, `estateai_app` `NOBYPASSRLS`; `500 MB` limit, pauses after 7 days inactivity).
+  - **Redis (`rediss://`):** **Upstash Redis Free** (`256 MB`, `500k` commands/mo) for Next.js rate limiting & caching only (no Celery polling). *Code gap identified:* `ai-agent.service.ts`, `memory-lifecycle.ts`, and `worker-health.ts` currently use `net.createConnection` without `rediss://` TLS and must be updated to match `rate-limit.ts`.
+  - **Scheduled Workflows (Replaces Celery Beat):** Standalone **Cloudflare Worker Cron Trigger** (`₹0/mo`, `100k` req/day free, no card) sending HMAC-signed `POST` requests every 5–15 min to `/api/v1/workflows/internal/dispatch-due` (already supports `INTERNAL_SERVICE_SECRET` + `FOR UPDATE SKIP LOCKED` deduplication) and daily to `/api/v1/voice/internal/cleanup-recordings`.
+  - **AI / ML:** Automatic **`DETERMINISTIC_V1` fallback** in Next.js (plus optional Groq/Gemini Free API) since `services/ai` ML stack (`lightgbm`, `onnxruntime`, `fastembed`, `pandas`) exceeds `512 MB` free tiers and HF Docker Spaces require PRO.
+- **Consolidated Phase 13 Implementation Scope (Pending Approval):** (1) Add `rediss://` TLS support to `ai-agent.service.ts`, `memory-lifecycle.ts`, and `worker-health.ts`; (2) Add Netlify Next.js deployment readiness (`netlify.toml` / `apps/web` `TRUSTED_PROXY_IPS` + optional `DISABLE_PUBLIC_REGISTRATION` demo guard); (3) Create standalone `infra/cloudflare-cron/` Worker for signed workflow dispatch + daily voice cleanup; (4) Ensure clean `DETERMINISTIC_V1` AI demo operation without deleting local Ollama/FastAPI code; (5) Full test & security verification.
+
+## Production Engineering — Phase 13: Zero-Cost Public Demo Implementation (COMPLETE — Local Code/Config Verified)
+
+- **Phase 13 Implementation Status:** **COMPLETE (Local Code & Config Verified)** — no external accounts created, no `.env*` modified, no DB changes, no container operations, no Git commit/push.
+- **Implemented Changes:**
+  - **Unified Redis `rediss://` TLS Client:** Created `apps/web/src/server/security/redis-client.ts` (`parseRedisUrlTarget`, `encodeRespCommand`, `incrementRedisFixedWindow`, `readRedisKeyTls`, `deleteRedisKeysTls`) supporting `redis://` and `rediss://` TLS, ACL `AUTH`, and `SELECT db`. Updated `rate-limit.ts`, `memory-lifecycle.ts`, `worker-health.ts`, and `ai-agent.service.ts` to use the unified TLS-capable client.
+  - **Netlify Free Deployment Config:** Created `netlify.toml` (`base = "apps/web"`, `command = "npx prisma generate && npm run build"`, `publish = ".next"`, `NODE_VERSION = "22"`, `@netlify/plugin-nextjs`, `node_bundler = "nft"`, `included_files = ["node_modules/.prisma/client/**", "prisma/schema.prisma"]`).
+  - **Public Registration & AI Fallback Guards:** Updated `apps/web/src/lib/env.ts` (`AI_FALLBACK_MODE`, `AI_SERVICE_URL` `"disabled"` support, `DISABLE_PUBLIC_REGISTRATION`), `apps/web/src/app/api/v1/auth/register/route.ts` (`403 PUBLIC_REGISTRATION_DISABLED` when enabled, preserving login/invitations/password-resets), and `ai-service.ts`, `python-bridge.ts`, `python-ml-client.ts` (instant `<1ms` `DETERMINISTIC_V1` fallback when `AI_FALLBACK_MODE="deterministic"` or `AI_SERVICE_URL="disabled"`, preserving local Ollama/FastAPI in `auto` mode).
+  - **Cloudflare Workers Scheduled Cron:** Created `infra/cloudflare-cron/` (`wrangler.toml` with `*/5 * * * *` and `0 2 * * *`, `package.json`, `src/index.ts` WebCrypto HMAC-SHA256 signing matching `verifyInternalServiceSignature`, `README.md`, `test/cron.test.mjs`).
+  - **Tests & Documentation:** Created `apps/web/src/server/security/__tests__/phase13-demo-mode.test.ts` (`4` tests), `infra/docker/env.demo.example`, and `docs/13-zero-cost-demo-deployment.md`.
+- **Verification Results (All Passed After Final Code Edits):**
+  - `npx prisma validate` & `npx prisma generate` (`apps/web`): **PASS** (`v6.19.3`)
+  - `npx tsc --noEmit` (`apps/web`): **PASS** (`0` errors)
+  - `npm run lint` (`apps/web`, `next lint`): **PASS** (`0` errors, `0` warnings)
+  - `npx vitest run` (`apps/web`): **PASS** (`48` test files, `251` tests passed)
+  - `npm run build` (`apps/web`, `next build`): **PASS** (exit code `0`)
+  - `node --experimental-strip-types --test infra/cloudflare-cron/test/cron.test.mjs`: **PASS** (`3` passed, `0` failed)
+  - `pytest -q` (`services/ai`): **PASS** (`34` passed in `61.75s`)
+  - Secret scan (`WORKTREE_SECRET_HITS=0`) & `git fsck --no-progress`: **PASS**
+- **Remaining Blockers & External Setup Required:**
+  - External free-tier accounts & secrets must be provisioned and authorized before deploy: **Netlify Free** (connect repo, set env vars from `infra/docker/env.demo.example`), **Upstash Redis Free** (`rediss://` URL), **Cloudflare Workers** (`wrangler secret put INTERNAL_SERVICE_SECRET` + `vars.ESTATEAI_ORIGIN`), and **Supabase Mumbai** (existing `0001`–`0018`, `estateai_app` `NOBYPASSRLS`).
+- **Deployment Readiness & Known Free-Tier Limitations:**
+  - **Readiness:** **READY** for authorized zero-cost public demo deployment (`₹0/month`).
+  - **Free-Tier Limits:** Supabase Free (`500 MB` DB, pauses after `7` days inactivity), Netlify Free (`300` monthly credits hard stop), Upstash Free (`256 MB`, `500k` commands/month), and `DETERMINISTIC_V1` AI/ML mode in cloud demo (`SIMULATED` WhatsApp/Email/Voice/Billing).
+
