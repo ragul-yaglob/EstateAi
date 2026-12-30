@@ -16,7 +16,7 @@ interface HealthPayload {
   service: string;
   status: string;
   timestamp: string;
-  dependencies: {
+  dependencies?: {
     database: "connected" | "unavailable";
     aiService: {
       reachable: boolean;
@@ -32,7 +32,7 @@ export function SystemHealthPanel() {
   const loadHealth = React.useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch("/api/v1/health", { cache: "no-store" });
+      const response = await fetch("/api/v1/ready", { cache: "no-store" });
       const payload = await response.json();
       if (payload?.data) {
         setHealth(payload.data);
@@ -83,7 +83,11 @@ export function SystemHealthPanel() {
               <p className="font-medium text-slate-900">PostgreSQL + pgvector</p>
               <p className="text-slate-500">Primary multi-tenant store with RLS</p>
             </div>
-            {health?.dependencies.database === "connected" ? (
+            {!health?.dependencies ? (
+              <Badge variant={health?.status === "ready" ? "success" : "neutral"}>
+                {health?.status === "ready" ? "READY" : "CHECKING"}
+              </Badge>
+            ) : health.dependencies.database === "connected" ? (
               <Badge variant="success">CONNECTED</Badge>
             ) : (
               <Badge variant="danger">UNAVAILABLE</Badge>
@@ -95,7 +99,9 @@ export function SystemHealthPanel() {
               <p className="font-medium text-slate-900">Python FastAPI AI Backend</p>
               <p className="text-slate-500">LangGraph, Ollama, Embeddings & ML workers</p>
             </div>
-            {health?.dependencies.aiService.reachable ? (
+            {!health?.dependencies ? (
+              <Badge variant="neutral">ADMIN ONLY</Badge>
+            ) : health.dependencies.aiService?.reachable ? (
               <Badge
                 variant={
                   health.dependencies.aiService.status === "ok" ? "success" : "warning"

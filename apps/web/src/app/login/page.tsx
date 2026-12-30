@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { FormField } from "@/components/ui/form-field";
 import { ErrorBanner } from "@/components/patterns/error-banner";
 
@@ -103,9 +104,8 @@ export default function LoginPage() {
             </FormField>
 
             <FormField label="Password" htmlFor="login-password" required>
-              <Input
+              <PasswordInput
                 id="login-password"
-                type="password"
                 autoComplete="current-password"
                 placeholder="Enter your password"
                 value={password}

@@ -25,7 +25,7 @@ function hasValidInternalSecret(request: NextRequest): boolean {
 /**
  * Deep readiness probe for PostgreSQL and AI service connectivity.
  * Full dependency details are returned only to internal callers (X-Internal-Service-Secret)
- * or authenticated SUPER_ADMIN / COMPANY_ADMIN sessions.
+ * or authenticated SUPER_ADMIN / COMPANY_OWNER / COMPANY_ADMIN sessions.
  */
 export async function GET(request: NextRequest) {
   const { requestId } = getRequestMeta(request);
@@ -47,7 +47,12 @@ export async function GET(request: NextRequest) {
       const auth = await resolveAuthContextFromToken(
         request.cookies.get(SESSION_COOKIE_NAME)?.value
       );
-      if (auth && (auth.role === "SUPER_ADMIN" || auth.role === "COMPANY_ADMIN")) {
+      if (
+        auth &&
+        (auth.role === "SUPER_ADMIN" ||
+          auth.role === "COMPANY_OWNER" ||
+          auth.role === "COMPANY_ADMIN")
+      ) {
         includeDetails = true;
       }
     } catch {

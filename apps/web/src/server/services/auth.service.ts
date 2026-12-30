@@ -38,11 +38,14 @@ export async function registerCompanyOwner(input: RegisterInput, meta: SessionCl
   const baseSlug = slugifyCompanyName(input.companyName);
   const uniqueSuffix = crypto.randomBytes(3).toString("hex");
   const slug = `${baseSlug}-${uniqueSuffix}`;
+  const companyId = crypto.randomUUID();
 
   const result = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT set_config('app.auth_registration', 'true', true)`;
+    await applyTenantContext(tx, companyId, false);
     const company = await tx.company.create({
       data: {
+        id: companyId,
         name: input.companyName,
         slug,
         status: "ACTIVE",
@@ -52,7 +55,6 @@ export async function registerCompanyOwner(input: RegisterInput, meta: SessionCl
       },
     });
 
-    await applyTenantContext(tx, company.id, false);
     const user = await tx.user.create({
       data: {
         companyId: company.id,

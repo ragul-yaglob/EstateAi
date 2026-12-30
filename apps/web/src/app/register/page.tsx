@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Building2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Select } from "@/components/ui/select";
 import { FormField } from "@/components/ui/form-field";
 import { ErrorBanner } from "@/components/patterns/error-banner";
@@ -118,9 +119,8 @@ export default function RegisterPage() {
               hint="Minimum 10 characters."
               required
             >
-              <Input
+              <PasswordInput
                 id="reg-password"
-                type="password"
                 autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
